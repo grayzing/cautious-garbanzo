@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- simple bus front -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M38,34h32a6,6 0 0 1 6,6v28a4,4 0 0 1 -4,4h-2v4a2,2 0 0 1 -2,2h-4a2,2 0 0 1 -2,-2v-4h-16v4a2,2 0 0 1 -2,2h-4a2,2 0 0 1 -2,-2v-4h-2a4,4 0 0 1 -4,-4v-28a6,6 0 0 1 6,-6z" />
+    <path android:fillColor="#1F6F5C"
+        android:pathData="M38,42h32v14h-32z M41,62a3,3 0 1 0 6,0a3,3 0 1 0 -6,0z M61,62a3,3 0 1 0 6,0a3,3 0 1 0 -6,0z" />
+</vector>
