@@ -125,7 +125,11 @@ public class NearbyActivity extends BaseActivity {
                 Stop s = all.get(i);
                 rows.add(SearchActivity.stopRow(this, s.db, s.stop, distance(s.stop.distanceM), several));
             }
-            if (rows.size() == 1) rows.add(Row.info("No stops within 3 miles in the downloaded schedules."));
+            if (rows.size() == 1) {
+                Catalog.ensureAll(this);
+                rows.add(Row.info(Catalog.anyBusy() ? "Stop lists are still downloading. Try again in a moment."
+                    : "No RTA, Metro, Omnitrans or Foothill stops within 3 miles."));
+            }
             return rows;
         }, "");
     }

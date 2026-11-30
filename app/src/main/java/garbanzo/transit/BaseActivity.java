@@ -70,6 +70,8 @@ abstract class BaseActivity extends Activity {
         String title, inline, subtitle, right, badge;
         int badgeColor = Sk.SURFACE_A4, icon;
         boolean rightStrong, arrow, dim;
+        /** Overrides the trailing text colour (live countdowns are green). */
+        int rightColor;
         /** Lines for the title when there is a subtitle (headsigns need 2). */
         int titleLines = 1;
         int progress = -1; // 0..100 draws a progress fill behind the row
@@ -142,6 +144,8 @@ abstract class BaseActivity extends Activity {
     private boolean resumed, destroyed, animateNext = true;
     private int loadGeneration, bottomInset;
     private int accent;
+    /** Row to select (and its offset from the top) once the next rows arrive, or -1. */
+    private int pendingFocus = -1, pendingFocusTop;
     /** If > 0, {@link #refresh()} runs on this interval while the screen is visible. */
     protected long refreshIntervalMs;
     private final Runnable tick = new Runnable() {
@@ -339,6 +343,12 @@ abstract class BaseActivity extends Activity {
         return overlay != null;
     }
 
+    /** Selects {@code position} (offset {@code topPx} from the top) when the next rows are shown. */
+    protected void focusAfterLoad(int position, int topPx) {
+        pendingFocus = position;
+        pendingFocusTop = topPx;
+    }
+
     Action back() {
         return new Action("Back", R.drawable.ic_arrow_left_alt, false, this::finish);
     }
@@ -466,6 +476,10 @@ abstract class BaseActivity extends Activity {
         if (animateNext && !empty && animations) {
             animateNext = false;
             list.scheduleLayoutAnimation();
+        }
+        if (pendingFocus >= 0 && pendingFocus < p.rows.size() && p == main) {
+            list.setSelectionFromTop(pendingFocus, pendingFocusTop);
+            pendingFocus = -1;
         }
         list.post(this::applyFade);
     }
@@ -705,7 +719,7 @@ abstract class BaseActivity extends Activity {
             right.setText(r.right);
             right.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(r.rightStrong ? Sk.BODY_SMALL : compact ? Sk.SMALL : Sk.LABEL));
             right.setTypeface(r.rightStrong ? Sk.medium(BaseActivity.this) : Sk.regular(BaseActivity.this));
-            right.setTextColor(r.rightStrong ? fg : fg2);
+            right.setTextColor(r.rightColor != 0 ? r.rightColor : r.rightStrong ? fg : fg2);
 
             arrow.setVisibility(r.arrow ? View.VISIBLE : View.GONE);
             arrow.setImageTintList(android.content.res.ColorStateList.valueOf(fg));

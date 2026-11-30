@@ -1,5 +1,6 @@
 package garbanzo.transit;
 
+import android.content.Intent;
 import android.os.Bundle;
 
 import java.io.BufferedReader;
@@ -9,8 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Case colour and layout density, mirroring SideKit's own settings for apps used without the
- * SideKit launcher (SideKit only shares its theme with apps it signs).
+ * Case colour and layout density (mirroring SideKit's own settings, since SideKit only shares its
+ * theme with apps it signs), the LA Metro live key, and About.
  */
 public class SettingsActivity extends BaseActivity {
     @Override
@@ -34,6 +35,10 @@ public class SettingsActivity extends BaseActivity {
         });
         layout.arrow = false;
         rows.add(layout);
+        rows.add(Row.link("LA Metro live key", Live.metroKey(this).isEmpty() ? "Not set" : "Set", R.drawable.ic_train,
+            () -> startActivity(new Intent(this, KeyActivity.class))));
+        rows.add(Row.link("Offline schedules", "Optional", R.drawable.ic_download,
+            () -> startActivity(new Intent(this, DataActivity.class))));
         rows.add(Row.link("About", null, 0, this::about));
         setRows(rows, "");
     }
@@ -47,9 +52,7 @@ public class SettingsActivity extends BaseActivity {
             r.badge = "";
             r.badgeColor = Sk.CASE_COLORS[i];
             r.title = Sk.CASE_NAMES[i];
-            if (i == current) {
-                r.inline = "Current";
-            }
+            if (i == current) r.inline = "Current";
             r.onClick = () -> {
                 Sk.prefs(this).edit().putInt("case_colour", idx).apply();
                 recreate();
@@ -67,9 +70,9 @@ public class SettingsActivity extends BaseActivity {
         } catch (Exception e) {
             version = "";
         }
-        rows.add(Row.info("SideTransit " + version + "\nScheduled times from GTFS feeds published by "
-            + "Riverside Transit Agency, LA Metro, Omnitrans and Foothill Transit. "
-            + "Times are schedules, not live predictions."));
+        rows.add(Row.info("SideTransit " + version + "\nLive times: RTA and Foothill Transit (GTFS-Realtime and the "
+            + "Foothill tracker), Omnitrans (Umo IQ), LA Metro (Swiftly, with your key). "
+            + "Stop lists and offline schedules come from each agency's published GTFS data."));
         rows.add(Row.info("Design follows SideKit (MIT). Icons: Material Symbols (Apache 2.0)."));
         rows.add(Row.info("Inter Display font\n" + readAsset("licenses/Inter-OFL.txt")));
         showPage("About", rows);

@@ -75,6 +75,12 @@ final class Sk {
         return i == 1 || i == 5 ? 0xFF0E7070 : SUCCESS_A1;
     }
 
+    /** Live-data text colour: SideKit's light success green (teal on green cases). */
+    static int live(Context c) {
+        int i = caseIndex(c);
+        return i == 1 || i == 5 ? 0xFF6FD3D3 : 0xFF47D5A6;
+    }
+
     static boolean compact(Context c) {
         return prefs(c).getBoolean("compact", false);
     }

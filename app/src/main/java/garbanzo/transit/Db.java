@@ -66,6 +66,7 @@ final class Db {
 
     final Agency agency;
     final ZoneId zone;
+    private final boolean full;
     private final SQLiteDatabase sql;
     private final HashMap<Integer, Set<Integer>> serviceCache = new HashMap<>();
     private HashMap<Integer, Route> routes;
@@ -82,33 +83,63 @@ final class Db {
             z = ZoneId.of("America/Los_Angeles");
         }
         this.zone = z;
+        this.full = "full".equals(meta("kind"));
     }
 
     // ---------------------------------------------------------------- lifecycle
 
+    /** The full offline schedule (optional download). */
     static File file(Context c, Agency a) {
         return c.getDatabasePath(a.id + ".db");
     }
 
-    /** The agency's database, or null if it hasn't been downloaded. */
+    /** The small live-mode catalog: routes, stops and trips without stop times. */
+    static File catalogFile(Context c, Agency a) {
+        return c.getDatabasePath(a.id + ".catalog.db");
+    }
+
+    /**
+     * The agency's database: the full schedule when downloaded, otherwise the live catalog, or null
+     * if neither is available yet.
+     */
     static synchronized Db get(Context c, Agency a) {
         Db d = OPEN.get(a.id);
         if (d != null) return d;
-        File f = file(c, a);
+        for (File f : new File[] {file(c, a), catalogFile(c, a)}) {
+            d = open(a, f);
+            if (d != null) {
+                OPEN.put(a.id, d);
+                return d;
+            }
+        }
+        return null;
+    }
+
+    private static Db open(Agency a, File f) {
         if (!f.exists()) return null;
         try {
             SQLiteDatabase s = SQLiteDatabase.openDatabase(f.getPath(), null,
                 SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS);
-            d = new Db(a, s);
+            Db d = new Db(a, s);
             if (!String.valueOf(Importer.SCHEMA_VERSION).equals(d.meta("schema"))) {
                 s.close();
                 return null;
             }
-            OPEN.put(a.id, d);
             return d;
         } catch (SQLiteException e) {
             return null;
         }
+    }
+
+    /** True when the full offline schedule is installed (not just the live catalog). */
+    final boolean isFull() {
+        return full;
+    }
+
+    /** Whether a usable full schedule exists on disk (current schema). */
+    static boolean hasSchedule(Context c, Agency a) {
+        Db d = get(c, a);
+        return d != null && d.isFull();
     }
 
     static List<Db> installed(Context c) {
@@ -128,6 +159,16 @@ final class Db {
         if (!imported.renameTo(f)) throw new java.io.IOException("Could not save database");
     }
 
+    /** Replaces the agency's live catalog. */
+    static synchronized void installCatalog(Context c, Agency a, File built) throws java.io.IOException {
+        Db d = OPEN.get(a.id);
+        if (d != null && !d.isFull()) closeLocked(a);
+        File f = catalogFile(c, a);
+        SQLiteDatabase.deleteDatabase(f);
+        if (!built.renameTo(f)) throw new java.io.IOException("Could not save stop list");
+    }
+
+    /** Deletes the offline schedule; the app falls back to the live catalog. */
     static synchronized void delete(Context c, Agency a) {
         closeLocked(a);
         SQLiteDatabase.deleteDatabase(file(c, a));
@@ -225,6 +266,12 @@ final class Db {
         return out;
     }
 
+    Route routeByShort(String shortName) {
+        if (shortName == null || shortName.isEmpty()) return null;
+        for (Route r : routeMap().values()) if (r.shortName.equalsIgnoreCase(shortName)) return r;
+        return null;
+    }
+
     Route routeByGid(String gid) {
         for (Route r : routeMap().values()) if (r.gid.equals(gid)) return r;
         return null;
@@ -282,6 +329,45 @@ final class Db {
     Stop stop(int id) {
         try (Cursor c = sql.rawQuery("SELECT " + STOP_COLS + " FROM stops s WHERE s.id = " + id, null)) {
             return c.moveToFirst() ? readStop(c, 0) : null;
+        }
+    }
+
+    /** Stop by its public stop number (what live APIs such as Umo IQ and Availtec use). */
+    Stop stopByCode(String code) {
+        if (code == null || code.isEmpty()) return null;
+        try (Cursor c = sql.rawQuery("SELECT " + STOP_COLS + " FROM stops s WHERE s.code = ? LIMIT 1", new String[] {code})) {
+            return c.moveToFirst() ? readStop(c, 0) : null;
+        }
+    }
+
+    /** [trip id, headsign] for a GTFS trip id (exact, or as a prefix: Foothill appends "-v4B-a1"). */
+    Object[] tripByGid(String gid, boolean prefix) {
+        String q = "SELECT id, headsign FROM trips WHERE gid " + (prefix ? ">= ? AND gid < ?" : "= ?") + " LIMIT 1";
+        String[] args = prefix ? new String[] {gid + "-", gid + "-\uffff"} : new String[] {gid};
+        try (Cursor c = sql.rawQuery(q, args)) {
+            return c.moveToFirst() ? new Object[] {c.getInt(0), c.getString(1)} : null;
+        }
+    }
+
+    /** A trip's GTFS id ("0:1212020"), or null. */
+    String tripGid(int trip) {
+        try (Cursor c = sql.rawQuery("SELECT gid FROM trips WHERE id = " + trip, null)) {
+            return c.moveToFirst() ? c.getString(0) : null;
+        }
+    }
+
+    /** The stop_sequence of a stop within a trip, or -1. */
+    int seqAt(int trip, int stop) {
+        try (Cursor c = sql.rawQuery("SELECT seq FROM stop_times WHERE trip = " + trip + " AND stop = " + stop
+            + " LIMIT 1", null)) {
+            return c.moveToFirst() ? c.getInt(0) : -1;
+        }
+    }
+
+    /** True when the catalog knows which stops a route serves (always with a full schedule). */
+    boolean hasRouteStops(int route) {
+        try (Cursor c = sql.rawQuery("SELECT 1 FROM route_stops WHERE route = " + route + " LIMIT 1", null)) {
+            return c.moveToFirst();
         }
     }
 

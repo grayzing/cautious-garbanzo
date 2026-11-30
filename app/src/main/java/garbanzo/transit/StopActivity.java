@@ -6,9 +6,13 @@ import android.os.Bundle;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 
-/** Upcoming departures from one stop, for all routes or a single route. */
+/**
+ * Upcoming arrivals at one stop: live predictions, plus scheduled times when the agency's offline
+ * schedule is downloaded. Refreshes every 30 s.
+ */
 public class StopActivity extends BaseActivity {
     private Agency agency;
     private int stopId, routeId;
@@ -45,7 +49,7 @@ public class StopActivity extends BaseActivity {
     private Favorites.Fav currentFav() {
         Db db = Db.get(this, agency);
         Db.Route r = db == null || routeId < 0 ? null : db.route(routeId);
-        return stop == null ? null : new Favorites.Fav(agency.id, stop.gid, r == null ? "" : r.gid);
+        return stop == null ? null : Favorites.Fav.of(agency, stop, r);
     }
 
     private void toggleSave() {
@@ -73,8 +77,10 @@ public class StopActivity extends BaseActivity {
     }
 
     private void pickRoute() {
-        Db db = Db.get(this, agency);
-        if (db == null) return;
+        if (stopRoutes.isEmpty()) {
+            toast("No routes seen at this stop yet");
+            return;
+        }
         List<Row> rows = new ArrayList<>();
         Row all = Row.link("All routes", null, R.drawable.ic_directions_bus, () -> choose(-1));
         all.arrow = false;
@@ -108,49 +114,95 @@ public class StopActivity extends BaseActivity {
             Db db = Db.get(this, agency);
             Db.Stop s = db == null ? null : db.stop(stopId);
             if (s == null) return rows;
-            List<Db.Route> rs = db.routesAtStop(stopId);
             long now = now();
-            int today = Db.ymd(db.today(now));
+            Live.Board board = Live.board(this, db, s, route, now, 40);
+
+            // Routes for the filter: the schedule's list, or (live only) every route seen here.
+            LinkedHashMap<Integer, Db.Route> routes = new LinkedHashMap<>();
+            for (Db.Route r : db.routesAtStop(stopId)) routes.put(r.id, r);
+            if (route < 0) for (Live.Arrival a : board.items) if (a.route != null) routes.putIfAbsent(a.route.id, a.route);
+            List<Db.Route> rs = new ArrayList<>(routes.values());
+            if (route >= 0 && rs.isEmpty()) rs = stopRoutes;
+            List<Db.Route> finalRs = rs;
             runOnUiThread(() -> {
                 stop = s;
-                stopRoutes = rs;
+                if (!finalRs.isEmpty()) stopRoutes = finalRs;
                 setHeader(s.name);
                 updateActions(false);
             });
 
-            StringBuilder info = new StringBuilder();
-            if (!s.code.isEmpty()) info.append("Stop ").append(s.code);
-            Db.Route only = route >= 0 ? db.route(route) : null;
-            if (only != null) {
-                info.append(info.length() > 0 ? " · " : "").append("Route ").append(only.badge()).append(" only");
-            } else if (!rs.isEmpty()) {
-                info.append(info.length() > 0 ? " · " : "").append(rs.size() == 1 ? "Route " : "Routes ");
-                for (int i = 0; i < rs.size(); i++) info.append(i > 0 ? ", " : "").append(rs.get(i).badge());
+            rows.add(statusRow(db, s, route, board));
+            int today = Db.ymd(db.today(now));
+            for (Live.Arrival a : board.items) rows.add(arrivalRow(this, db, s, a, now, today));
+            if (board.items.isEmpty()) {
+                rows.add(Row.info(board.live
+                    ? (db.isFull() ? "No departures in the next 24 hours." : "Nothing due in the next hour or so.")
+                    : db.isFull() ? "No departures in the next 24 hours." : "No times to show right now."));
             }
-            Row head = Row.info(info.toString());
-            head.kind = COMPACT;
-            rows.add(head);
-
-            for (Db.Departure d : db.departures(stopId, route, -1, now, 40)) {
-                Row r = new Row();
-                r.badge = d.route.badge();
-                r.badgeColor = MainActivity.routeColor(d.route);
-                r.title = d.headsign;
-                r.titleLines = 2;
-                String when = clock(this, d.time, db.zone);
-                LocalDate day = db.today(d.time);
-                if (Db.ymd(day) != today) {
-                    when += " · " + day.getDayOfWeek().getDisplayName(java.time.format.TextStyle.SHORT,
-                        java.util.Locale.getDefault());
-                }
-                r.subtitle = when;
-                r.right = until(d.time, now);
-                r.rightStrong = true;
-                r.onClick = () -> startActivity(TripActivity.intent(this, agency, d.trip, d.serviceDate, d.seq));
-                rows.add(r);
-            }
-            if (rows.size() == 1) rows.add(Row.info("No departures in the next 24 hours."));
             return rows;
-        }, "This stop isn't in the current schedules.");
+        }, "This stop isn't in the current stop list.");
+    }
+
+    /** "Stop 1391 · Live" plus what's missing, e.g. a Metro key or an internet connection. */
+    private Row statusRow(Db db, Db.Stop s, int route, Live.Board board) {
+        StringBuilder info = new StringBuilder();
+        if (!s.code.isEmpty()) info.append("Stop ").append(s.code);
+        Db.Route only = route >= 0 ? db.route(route) : null;
+        if (only != null) info.append(info.length() > 0 ? " · " : "").append("Route ").append(only.badge()).append(" only");
+        String mode = board.live ? (db.isFull() ? "Live + schedule" : "Live")
+            : db.isFull() ? "Scheduled times" : null;
+        if (mode != null) info.append(info.length() > 0 ? " · " : "").append(mode);
+        Row head = Row.info(info.toString());
+        head.kind = COMPACT;
+        if (board.problem != null) {
+            head.kind = STANDARD;
+            head.subtitle = board.problem + (board.needsKey ? "" : db.isFull() ? "" : ". Download the schedule to use offline.");
+            if (board.needsKey) {
+                head.title = info.length() > 0 ? info.toString() : "LA Metro";
+                head.onClick = () -> startActivity(new Intent(this, KeyActivity.class));
+                head.arrow = true;
+            }
+        }
+        return head;
+    }
+
+    /** A departure row shared with other screens: route badge, headsign, time, countdown. */
+    static Row arrivalRow(BaseActivity act, Db db, Db.Stop at, Live.Arrival a, long now, int today) {
+        Row r = new Row();
+        r.badge = a.routeLabel.isEmpty() ? "•" : a.routeLabel;
+        r.badgeColor = a.route != null ? MainActivity.routeColor(a.route) : Sk.SURFACE_A4;
+        r.title = a.headsign.isEmpty() && a.route != null ? a.route.title() : a.headsign;
+        r.titleLines = 2;
+        String when = clock(act, a.time, db.zone);
+        LocalDate day = db.today(a.time);
+        if (Db.ymd(day) != today) {
+            when += " · " + day.getDayOfWeek().getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault());
+        }
+        r.subtitle = (a.live ? "Live · " : "Scheduled · ") + when;
+        r.right = until(a.time, now);
+        r.rightStrong = true;
+        if (a.live) r.rightColor = Sk.live(act);
+        Agency agency = db.agency;
+        if (a.trip >= 0) {
+            r.onClick = () -> act.startActivity(TripActivity.intent(act, agency, a.trip, a.serviceDate, a.seq)
+                .putExtra("rt", a.rtTrip));
+        } else if (Live.hasLiveTrips(agency) && !a.rtTrip.isEmpty()) {
+            r.onClick = () -> act.startActivity(TripActivity.liveIntent(act, agency, a.rtTrip, a.headsign,
+                a.route == null ? -1 : a.route.id, at));
+        } else {
+            r.onClick = () -> {
+                List<Row> rows = new ArrayList<>();
+                rows.add(Row.info("Arrival times along this trip come with " + agency.label()
+                    + "'s offline schedule. Live times at each stop work without it."));
+                Row dl = Row.link("Download schedule", null, R.drawable.ic_download, () -> {
+                    ImportService.enqueue(act, agency);
+                    act.startActivity(new Intent(act, DataActivity.class));
+                    act.closePage();
+                });
+                rows.add(dl);
+                act.showPage("Trip times", rows);
+            };
+        }
+        return r;
     }
 }

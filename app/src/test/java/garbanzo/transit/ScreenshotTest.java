@@ -42,28 +42,69 @@ public class ScreenshotTest {
 
     @Before
     public void setUp() throws Exception {
-        String gtfs = System.getProperty("gtfs.dir");
         String shots = System.getProperty("screenshot.dir");
-        Assume.assumeTrue(gtfs != null && !gtfs.isEmpty() && shots != null && !shots.isEmpty());
+        Assume.assumeTrue(shots != null && !shots.isEmpty());
         out = new File(shots);
         //noinspection ResultOfMethodCallIgnored
         out.mkdirs();
         ctx = RuntimeEnvironment.getApplication();
         BaseActivity.animations = false;
-        Importer.importZips(ctx, Agency.byId("rta"), new File[] {new File(gtfs, "rta.zip")}, (m, p) -> { });
-        Importer.importZips(ctx, Agency.byId("metro"),
-            new File[] {new File(gtfs, "metrobus.zip"), new File(gtfs, "metrorail.zip")}, (m, p) -> { });
+    }
+
+    /**
+     * Live mode as a visitor sees it: no schedules downloaded, live arrivals from the real
+     * services. Needs network, so also requires LIVE_TESTS=1.
+     */
+    @Test
+    public void liveScreens() throws Exception {
+        Assume.assumeTrue("set LIVE_TESTS=1", "1".equals(System.getProperty("live.tests")));
+        for (Agency a : Agency.ALL) {
+            Db.delete(ctx, a);
+            Catalog.build(ctx, a);
+        }
+        Db rta = Db.get(ctx, Agency.byId("rta"));
+        Db foothill = Db.get(ctx, Agency.byId("foothill"));
+        Db metro = Db.get(ctx, Agency.byId("metro"));
+        Db.Stop vine = rta.searchStops("Vine St. Mobility Hub", 1).get(0);
+        Db.Stop pomona = foothill.stopByCode("2158");
+        Db.Stop wilshire = metro.stopByCode("5775");
+        Favorites.add(ctx, Favorites.Fav.of(Agency.byId("rta"), vine, null));
+        Favorites.add(ctx, Favorites.Fav.of(Agency.byId("foothill"), pomona, null));
+        Favorites.add(ctx, Favorites.Fav.of(Agency.byId("metro"), wilshire, null));
+
+        shoot("live_home", Robolectric.buildActivity(MainActivity.class));
+        shoot("live_stop_rta", Robolectric.buildActivity(StopActivity.class,
+            StopActivity.intent(ctx, Agency.byId("rta"), vine.id, -1)));
+        shoot("live_stop_foothill", Robolectric.buildActivity(StopActivity.class,
+            StopActivity.intent(ctx, Agency.byId("foothill"), pomona.id, -1)));
+        shoot("live_stop_metro_needs_key", Robolectric.buildActivity(StopActivity.class,
+            StopActivity.intent(ctx, Agency.byId("metro"), wilshire.id, -1)));
+        Live.Board b = Live.board(ctx, rta, vine, -1, BaseActivity.now(), 1);
+        if (!b.items.isEmpty()) {
+            Live.Arrival a = b.items.get(0);
+            shoot("live_trip_rta", Robolectric.buildActivity(TripActivity.class,
+                TripActivity.liveIntent(ctx, Agency.byId("rta"), a.rtTrip, a.headsign, a.route == null ? -1 : a.route.id, vine)));
+        }
+        shoot("live_route_no_schedule", Robolectric.buildActivity(RouteActivity.class,
+            new Intent(ctx, RouteActivity.class).putExtra("agency", "rta").putExtra("route", rta.routes().get(0).id)));
+        shoot("live_schedules", Robolectric.buildActivity(DataActivity.class));
+        shoot("live_key", Robolectric.buildActivity(KeyActivity.class));
     }
 
     @Test
     public void screens() throws Exception {
+        String gtfs = System.getProperty("gtfs.dir");
+        Assume.assumeTrue("GTFS_DIR not set", gtfs != null && !gtfs.isEmpty());
+        Importer.importZips(ctx, Agency.byId("rta"), new File[] {new File(gtfs, "rta.zip")}, (m, p) -> { });
+        Importer.importZips(ctx, Agency.byId("metro"),
+            new File[] {new File(gtfs, "metrobus.zip"), new File(gtfs, "metrorail.zip")}, (m, p) -> { });
         Db rta = Db.get(ctx, Agency.byId("rta"));
         Db metro = Db.get(ctx, Agency.byId("metro"));
         Db.Stop wilshire = metro.searchStops("Wilshire / Western", 1).get(0);
         Db.Route rta1 = rta.routes().get(0);
         List<Db.Stop> onRoute1 = rta.routeStops(rta1.id, rta.directions(rta1.id).get(0).dir);
-        Favorites.add(ctx, new Favorites.Fav("rta", onRoute1.get(onRoute1.size() / 2).gid, rta1.gid));
-        Favorites.add(ctx, new Favorites.Fav("metro", wilshire.gid, ""));
+        Favorites.add(ctx, Favorites.Fav.of(Agency.byId("rta"), onRoute1.get(onRoute1.size() / 2), rta1));
+        Favorites.add(ctx, Favorites.Fav.of(Agency.byId("metro"), wilshire, null));
 
         shoot("home", Robolectric.buildActivity(MainActivity.class));
         shoot("routes", Robolectric.buildActivity(RoutesActivity.class,
@@ -79,7 +120,7 @@ public class ScreenshotTest {
             List<Db.TripStop> ts = metro.tripStops(d.trip, d.serviceDate);
             int dest = ts.get(Math.min(ts.size() - 1, indexOf(ts, d.seq) + 6)).seq;
             shoot("trip", Robolectric.buildActivity(TripActivity.class,
-                TripActivity.intent(ctx, Agency.byId("metro"), d.trip, d.serviceDate, d.seq).putExtra("dest", dest)));
+                TripActivity.intent(ctx, Agency.byId("metro"), d.trip, d.serviceDate, d.seq).putExtra("dest", String.valueOf(dest))));
         }
 
         ActivityController<SearchActivity> search = Robolectric.buildActivity(SearchActivity.class).setup();

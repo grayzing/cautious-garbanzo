@@ -62,7 +62,27 @@ public class RouteActivity extends BaseActivity {
             Db.Route route = db == null ? null : db.route(routeId);
             if (route == null) return rows;
             List<Db.Direction> ds = db.directions(routeId);
-            if (ds.isEmpty()) return rows;
+            if (ds.isEmpty() || !db.hasRouteStops(routeId)) {
+                // Live-only: the stop list along each route comes with the offline schedule.
+                runOnUiThread(() -> {
+                    setHeader(routeName(route));
+                    updateActions(1);
+                });
+                Row head = Row.info(route.title());
+                head.badge = route.badge();
+                head.badgeColor = MainActivity.routeColor(route);
+                head.kind = STANDARD;
+                rows.add(head);
+                rows.add(Row.info("The stops along each route come with " + agency.label()
+                    + "'s offline schedule. Live times at any stop work without it: use Nearby or Search."));
+                Row dl = Row.link("Download schedule", null, R.drawable.ic_download, () -> {
+                    ImportService.enqueue(this, agency);
+                    startActivity(new android.content.Intent(this, DataActivity.class));
+                });
+                dl.arrow = false;
+                rows.add(dl);
+                return rows;
+            }
             Db.Direction dir = ds.get(Math.min(dirIdx, ds.size() - 1));
             runOnUiThread(() -> {
                 setHeader(routeName(route));

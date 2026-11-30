@@ -1,46 +1,80 @@
 # cautious-garbanzo — SideTransit
 
-A lightweight transit app for the [Sidephone](https://www.sidephone.com): next departures and
-arrival times from GTFS schedules, stored on the phone and usable offline.
+A lightweight transit app for the [Sidephone](https://www.sidephone.com): **live** arrivals and
+departures straight from each agency's real-time service, with no schedules to download first.
+Full timetables can be downloaded as an option for offline use.
 
 Agencies: **Riverside Transit Agency**, **LA Metro** (bus + rail), **Omnitrans**, **Foothill Transit**.
 
-- ~160 KB APK, no third-party libraries, no Google Play Services (Sidephone is de-Googled AOSP)
+- ~190 KB APK, no third-party libraries, no Google Play Services (Sidephone is de-Googled AOSP)
 - Looks like [SideKit](https://github.com/HarlenPostill/Sidekit) apps: same colour, spacing and type
   tokens, list fade, pill action bar and keypad focus ring, rebuilt on plain Android views
 - Built for the 2.8" 480×640 screen; every screen is one list, so the keypad D-pad works everywhere
 - Android 12+ (Sidephone ships Android 12)
 
-| Home | Stop | Trip | Keypad focus |
+Live mode (no downloads):
+
+| Home | RTA stop | Foothill stop | Live trip |
 | --- | --- | --- | --- |
-| ![Home](app/screenshots/home.png) | ![Stop](app/screenshots/stop.png) | ![Trip](app/screenshots/trip.png) | ![Keypad focus](app/screenshots/home_keypad_focus.png) |
-| **Route** | **Nearby** | **Search** | **Settings** |
-| ![Route](app/screenshots/route.png) | ![Nearby](app/screenshots/nearby.png) | ![Search](app/screenshots/search.png) | ![Settings](app/screenshots/settings.png) |
+| ![Home](app/screenshots/live_home.png) | ![RTA stop](app/screenshots/live_stop_rta.png) | ![Foothill stop](app/screenshots/live_stop_foothill.png) | ![Live trip](app/screenshots/live_trip_rta.png) |
+
+With offline schedules:
+
+| Stop | Trip | Route | Keypad focus |
+| --- | --- | --- | --- |
+| ![Stop](app/screenshots/stop.png) | ![Trip](app/screenshots/trip.png) | ![Route](app/screenshots/route.png) | ![Keypad focus](app/screenshots/home_keypad_focus.png) |
+
+## Live data
+
+Nothing to set up for RTA, Foothill or Omnitrans. On first launch the app fetches each agency's
+**stop list** (names, numbers and locations; about 1 MB for all four, refreshed weekly) so Nearby,
+Search and saved stops work. Live arrivals are then fetched per stop:
+
+| Agency | Live source | Stop list |
+| --- | --- | --- |
+| Riverside Transit | Open GTFS-Realtime feed (one 68 KB feed for every stop, cached 30 s) | `stops.txt`, `routes.txt`, `trips.txt` read from the GTFS zip by HTTP range (~170 KB instead of 4 MB) |
+| Foothill Transit | Foothill tracker (Availtec) stop departures | Foothill tracker API (the zip server doesn't allow range reads) |
+| Omnitrans | Umo IQ (NextBus) predictions | GTFS zip by HTTP range |
+| LA Metro | Swiftly predictions, **needs your own free key** | GTFS zips by HTTP range (~630 KB instead of 22 MB) |
+
+**LA Metro key:** Metro's real-time data is only available from Swiftly, which asks each user for an
+API key ([request form](https://docs.google.com/forms/d/e/1FAIpQLScy9Jye91QPSTS3WVEU-13es0A1rT9Ep5JhAmXUZEiop7fmIw/viewform)).
+Paste it in **Settings › LA Metro live key**; the app checks it and keeps it on the phone only. Without
+a key, Metro works from its offline schedule. The Swiftly agency names (`lametro`, `lametro-rail`)
+haven't been confirmed with a real key yet.
+
+Rows show **Live** (green countdown) or **Scheduled**. RTA and Foothill can also show live times
+along a whole trip; Omnitrans and Metro need the offline schedule for that.
+
+**Offline schedules** (optional, Settings › Offline schedules) add later departures, arrival times
+along every trip, stops along each route, and use without a connection. When one is installed, live
+predictions replace the scheduled time of the same trip.
 
 ## Features
 
 - **Home**: saved stops with live countdowns (refreshes every 30 s)
 - **Nearby stops**: platform GPS, no Google location services
 - **Search stops**: by name words (`univ canyon`) or stop number
-- **Routes**: per agency, by direction, with each stop's next departure
-- **Stop**: next 24 h of departures, filter by route, save to home
+- **Routes**: per agency; stops along each route with the offline schedule
+- **Stop**: live arrivals (plus the next 24 h from the offline schedule, if downloaded), filter by route, save to home
 - **Trip**: full timetable; tap a later stop to see your arrival time and ride length;
   **Track** puts a departure/arrival countdown in the notification shade
 - **Settings**: case colour (SideKit's default blue plus the six Sidephone case colours) and a
   compact layout, matching SideKit's own options
-- **Schedules**: download, update or delete each agency's data. Imports run in a foreground
-  service, so they continue with the screen off. The home screen warns when an agency's data is
-  about to run out.
+- **Offline schedules** (optional): download, update or delete each agency's full timetable.
+  Imports run in a foreground service, so they continue with the screen off. The home screen warns
+  when a downloaded schedule is about to run out.
 
 ## Install on a Sidephone
 
 1. Build (below) or take `app/build/outputs/apk/release/app-release.apk`.
 2. Copy it to the phone (USB, LocalSend, …) and open it from **Files**. Allow installing unknown
    apps when asked (see Sidephone's [sideloading guide](https://docs.sidephone.com/en/articles/13627263-sideloading)).
-3. Open SideTransit → **Download & update** → tap each agency you want.
+3. Open SideTransit. Live times work straight away (after a ~1 MB stop-list fetch). For LA Metro,
+   add a Swiftly key in Settings.
 
-Data sizes on the phone: RTA ~17 MB, LA Metro ~88 MB, Omnitrans ~7 MB, Foothill ~22 MB.
-LA Metro is the large one (2.2 M scheduled stops) and may take a few minutes to import.
+Optional offline schedules on the phone: RTA ~17 MB, LA Metro ~88 MB, Omnitrans ~7 MB, Foothill
+~22 MB. LA Metro is the large one (2.2 M scheduled stops) and may take a few minutes to import.
 
 ## Build
 
@@ -77,10 +111,21 @@ GTFS_DIR=/tmp/gtfs ./gradlew testDebugUnitTest --rerun-tasks | tee /tmp/test.log
 python3 tools/verify_departures.py /tmp/gtfs /tmp/test.log
 ```
 
-`ScreenshotTest` renders every screen at 480×640 with real data into `app/screenshots/`:
+`LiveTest` checks the live parsers against recorded real responses in
+`app/src/test/resources/fixtures/` (GTFS-Realtime expectations come from Google's official protobuf
+bindings), the live-over-schedule merge, and range reads from a local HTTP server.
+
+`LiveNetworkTest` (opt-in) builds every stop list over the network and fetches real live arrivals:
 
 ```sh
-GTFS_DIR=/tmp/gtfs SCREENSHOT_DIR=$PWD/app/screenshots ./gradlew testDebugUnitTest --tests '*ScreenshotTest*'
+LIVE_TESTS=1 ./gradlew testDebugUnitTest --tests '*LiveNetworkTest*'
+```
+
+`ScreenshotTest` renders every screen at 480×640 with real data into `app/screenshots/`
+(the live-mode set also needs `LIVE_TESTS=1`):
+
+```sh
+LIVE_TESTS=1 GTFS_DIR=/tmp/gtfs SCREENSHOT_DIR=$PWD/app/screenshots ./gradlew testDebugUnitTest --tests '*ScreenshotTest*'
 ```
 
 ## Licences
@@ -112,10 +157,13 @@ own case-colour setting, as SideKit recommends for apps used without the launche
 | File | Role |
 | --- | --- |
 | `Agency.java` | The four agencies and their GTFS feed URLs |
+| `Live.java` | Live arrivals per agency, merged with the offline schedule |
+| `Catalog.java`, `ZipRange.java` | Live-mode stop lists; reading single files from remote zips by HTTP range |
+| `Gtfsrt.java` | GTFS-Realtime decoder (protobuf wire format, no library) |
 | `Importer.java` | Streams GTFS zips into a compact SQLite DB (integer ids, times in seconds, a covering index for "departures at stop after T") |
 | `Db.java` | Queries: service calendar (incl. after-midnight trips), departures, trip timelines, search, nearby |
 | `ImportService.java` | Foreground download/import queue |
 | `Sk.java`, `BaseActivity.java` | SideKit tokens; the shared screen scaffold (header, tile list, action bar, overlay pages) |
 | `*Activity.java` | Screens |
 
-Times are scheduled times from static GTFS, not real-time predictions.
+Live times are the agencies' own predictions; rows without them are marked "Scheduled".

@@ -69,6 +69,12 @@ public class SearchActivity extends BaseActivity {
         load(() -> {
             ArrayList<Row> rows = new ArrayList<>();
             List<Db> dbs = Db.installed(this);
+            if (dbs.isEmpty()) {
+                Catalog.ensureAll(this);
+                rows.add(Row.info(Catalog.anyBusy() ? "Stop lists are still downloading. Try again in a moment."
+                    : "No stop lists yet. Check your connection."));
+                return rows;
+            }
             for (Db db : dbs) {
                 List<Db.Stop> stops = db.searchStops(q, 40);
                 if (stops.isEmpty()) continue;
