@@ -34,7 +34,13 @@ LA Metro is the large one (2.2 M scheduled stops) and may take a few minutes to 
 
 ## Build
 
-Needs JDK 17 and the Android SDK (platform 35).
+Needs **JDK 17** (newer JDKs such as 25 break the Android Gradle plugin's lint step) and the
+Android SDK (platform 35). If your default `java` is newer, point Gradle at a JDK 17, e.g. in
+`~/.gradle/gradle.properties`:
+
+```properties
+org.gradle.java.home=/path/to/jdk-17
+```
 
 ```sh
 ./gradlew assembleRelease
