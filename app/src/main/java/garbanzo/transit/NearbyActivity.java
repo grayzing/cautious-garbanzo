@@ -18,12 +18,13 @@ public class NearbyActivity extends BaseActivity {
     private static final int MAX_AGE_MS = 2 * 60 * 1000;
     private Location location;
     private CancellationSignal pending;
+    private String status = "Finding your location…";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setHeader("Nearby stops", "Finding your location…");
-        addAction("⟳ Update location", this::requestFix);
+        setHeader("Nearby");
+        setActions(back(), new Action("Locate", R.drawable.ic_near_me, false, this::requestFix));
         if (!hasPermission()) {
             requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION}, 1);
@@ -49,7 +50,16 @@ public class NearbyActivity extends BaseActivity {
         if (hasPermission()) {
             requestFix();
         } else {
-            setHeader("Nearby stops", "Location permission is needed to find nearby stops.");
+            setStatus("Location permission is needed to find nearby stops.");
+        }
+    }
+
+    private void setStatus(String s) {
+        status = s;
+        if (location == null) {
+            ArrayList<Row> rows = new ArrayList<>();
+            rows.add(Row.info(s));
+            setRows(rows, "");
         }
     }
 
@@ -67,18 +77,19 @@ public class NearbyActivity extends BaseActivity {
         String provider = lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ? LocationManager.GPS_PROVIDER
             : lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) ? LocationManager.NETWORK_PROVIDER : null;
         if (provider == null) {
-            setHeader("Nearby stops", "Turn on Location in Settings.");
+            setStatus("Turn on Location in Settings.");
             return;
         }
-        setHeader("Nearby stops", "Getting a GPS fix…");
+        setStatus("Getting a GPS fix…");
         if (pending != null) pending.cancel();
         pending = new CancellationSignal();
         lm.getCurrentLocation(provider, pending, getMainExecutor(), l -> {
             if (l != null) {
                 location = l;
+                status = null;
                 refresh();
             } else if (location == null) {
-                setHeader("Nearby stops", "Couldn't get a location fix. Try outdoors.");
+                setStatus("Couldn't get a location fix. Try outdoors.");
             }
         });
     }
@@ -86,10 +97,13 @@ public class NearbyActivity extends BaseActivity {
     @Override
     protected void refresh() {
         Location loc = location;
-        if (loc == null) return;
+        if (loc == null) {
+            setStatus(status);
+            return;
+        }
         long ageMin = (System.currentTimeMillis() - loc.getTime()) / 60_000;
-        setHeader("Nearby stops", String.format(Locale.US, "±%d m%s", Math.round(loc.getAccuracy()),
-            ageMin > 0 ? " · location from " + ageMin + " min ago" : ""));
+        String accuracy = String.format(Locale.US, "Within %s%s", distance(loc.getAccuracy()),
+            ageMin > 0 ? " · " + ageMin + " min ago" : "");
         load(() -> {
             ArrayList<Stop> all = new ArrayList<>();
             for (double radius : new double[] {800, 2000, 5000}) {
@@ -102,13 +116,22 @@ public class NearbyActivity extends BaseActivity {
                 if (all.size() >= 6) break;
             }
             all.sort((a, b) -> Double.compare(a.stop.distanceM, b.stop.distanceM));
+            boolean several = Db.installed(this).size() > 1;
             ArrayList<Row> rows = new ArrayList<>();
+            Row head = Row.info(accuracy);
+            head.kind = COMPACT;
+            rows.add(head);
             for (int i = 0; i < Math.min(30, all.size()); i++) {
                 Stop s = all.get(i);
-                rows.add(SearchActivity.stopRow(this, s.db, s.stop, distance(s.stop.distanceM)));
+                rows.add(SearchActivity.stopRow(this, s.db, s.stop, distance(s.stop.distanceM), several));
+            }
+            if (rows.size() == 1) {
+                Catalog.ensureAll(this);
+                rows.add(Row.info(Catalog.anyBusy() ? "Stop lists are still downloading. Try again in a moment."
+                    : "No RTA, Metro, Omnitrans or Foothill stops within 3 miles."));
             }
             return rows;
-        }, "No stops within 3 miles of you in the downloaded schedules.");
+        }, "");
     }
 
     /** US riders: feet under ~0.1 mi, otherwise miles. */

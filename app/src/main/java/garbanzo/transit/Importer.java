@@ -31,12 +31,45 @@ import java.util.zip.ZipFile;
  * and stops (as "gid", prefixed with the feed index) so favorites survive re-imports.
  */
 final class Importer {
+    /** Where GTFS files come from: a downloaded zip, or a remote zip read by HTTP range. */
+    interface FeedSource {
+        /** The file's contents, or null if the feed doesn't have it. */
+        InputStream open(String name) throws IOException;
+
+        /** Uncompressed size, or -1 if unknown/missing. */
+        long size(String name);
+    }
+
+    static FeedSource zipSource(ZipFile zip) {
+        return new ZipFileSource(zip);
+    }
+
+    private static final class ZipFileSource implements FeedSource {
+        private final ZipFile zip;
+
+        ZipFileSource(ZipFile zip) {
+            this.zip = zip;
+        }
+
+        @Override
+        public InputStream open(String name) throws IOException {
+            ZipEntry e = entry(zip, name);
+            return e == null ? null : zip.getInputStream(e);
+        }
+
+        @Override
+        public long size(String name) {
+            ZipEntry e = entry(zip, name);
+            return e == null ? -1 : e.getSize();
+        }
+    }
+
     interface Progress {
         /** percent is 0..100, or -1 when unknown. */
         void update(String message, int percent);
     }
 
-    static final int SCHEMA_VERSION = 1;
+    static final int SCHEMA_VERSION = 3;
 
     private static final String[] SCHEMA = {
         "CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)",
@@ -44,7 +77,7 @@ final class Importer {
         "CREATE TABLE stops(id INTEGER PRIMARY KEY, gid TEXT, code TEXT, name TEXT, lat REAL, lon REAL)",
         "CREATE TABLE calendar(service INT, days INT, start_date INT, end_date INT)",
         "CREATE TABLE cal_dates(service INT, date INT, type INT)",
-        "CREATE TABLE trips(id INTEGER PRIMARY KEY, route INT, service INT, dir INT, headsign TEXT, last_seq INT)",
+        "CREATE TABLE trips(id INTEGER PRIMARY KEY, route INT, service INT, dir INT, headsign TEXT, last_seq INT, gid TEXT)",
         "CREATE TABLE stop_times(trip INT, seq INT, stop INT, arr INT, dep INT, PRIMARY KEY(trip, seq)) WITHOUT ROWID",
         "CREATE TABLE route_dirs(route INT, dir INT, headsign TEXT, PRIMARY KEY(route, dir)) WITHOUT ROWID",
         "CREATE TABLE route_stops(route INT, dir INT, ord INT, stop INT, PRIMARY KEY(route, dir, ord)) WITHOUT ROWID",
@@ -58,6 +91,9 @@ final class Importer {
         "CREATE UNIQUE INDEX stops_gid ON stops(gid)",
         "CREATE UNIQUE INDEX routes_gid ON routes(gid)",
         "CREATE INDEX stops_lat ON stops(lat)",
+        "CREATE INDEX stops_code ON stops(code)",
+        // Matches live predictions (which carry GTFS trip ids) to scheduled trips.
+        "CREATE INDEX trips_gid ON trips(gid)",
     };
 
     private static final Pattern LINE_LETTER = Pattern.compile("\\b([A-Z])\\s+Line\\b");
@@ -79,11 +115,16 @@ final class Importer {
     private final HashMap<String, Integer> tripIds = new HashMap<>();
     private final IntList tRoute = new IntList(), tService = new IntList(), tDir = new IntList();
     private final IntList tLastSeq = new IntList(), tCount = new IntList(), tFirstSeq = new IntList();
-    private final ArrayList<String> tHeadsign = new ArrayList<>(), tStopHeadsign = new ArrayList<>();
+    /** Hash of each trip's stop sequence, to find a route's most common stopping pattern. */
+    private final IntList tPattern = new IntList();
+    private final ArrayList<String> tHeadsign = new ArrayList<>(), tStopHeadsign = new ArrayList<>(), tGid = new ArrayList<>();
+    /** Catalog mode: routes, stops and trips only (no stop times), for live-only use. */
+    private final boolean catalog;
 
-    private Importer(SQLiteDatabase db, Progress progress) {
+    private Importer(SQLiteDatabase db, Progress progress, boolean catalog) {
         this.db = db;
         this.progress = progress;
+        this.catalog = catalog;
     }
 
     /** Downloads, imports and atomically installs the database for {@code agency}. */
@@ -110,8 +151,29 @@ final class Importer {
 
     /** Imports already-downloaded GTFS zips (one per entry in {@code agency.feedUrls}) and installs the result. */
     static void importZips(Context ctx, Agency agency, File[] zips, Progress progress) throws IOException {
-        int feeds = zips.length;
-        File tmp = ctx.getDatabasePath(agency.id + ".import.db");
+        ZipFile[] open = new ZipFile[zips.length];
+        try {
+            FeedSource[] sources = new FeedSource[zips.length];
+            for (int i = 0; i < zips.length; i++) sources[i] = new ZipFileSource(open[i] = new ZipFile(zips[i]));
+            File db = build(ctx, agency.id + ".import.db", sources, progress, false);
+            Db.install(ctx, agency, db);
+        } finally {
+            for (ZipFile z : open) if (z != null) z.close();
+        }
+    }
+
+    /**
+     * Builds a catalog database (routes, stops, trips; no stop times) from the given sources and
+     * returns the file. Used for live mode, where only stop names and locations are needed.
+     */
+    static File buildCatalog(Context ctx, Agency agency, FeedSource[] sources, Progress progress) throws IOException {
+        return build(ctx, agency.id + ".catalog.import.db", sources, progress, true);
+    }
+
+    private static File build(Context ctx, String name, FeedSource[] sources, Progress progress, boolean catalog)
+        throws IOException {
+        int feeds = sources.length;
+        File tmp = ctx.getDatabasePath(name);
         //noinspection ResultOfMethodCallIgnored
         tmp.getParentFile().mkdirs();
         SQLiteDatabase.deleteDatabase(tmp);
@@ -122,19 +184,26 @@ final class Importer {
             pragma(db, "PRAGMA synchronous=OFF");
             pragma(db, "PRAGMA cache_size=-16000");
             for (String s : SCHEMA) db.execSQL(s);
-            Importer im = new Importer(db, progress);
-            for (int i = 0; i < feeds; i++) {
-                try (ZipFile zip = new ZipFile(zips[i])) {
-                    im.importFeed(zip, i, feeds);
-                }
-            }
+            Importer im = new Importer(db, progress, catalog);
+            for (int i = 0; i < feeds; i++) im.importFeed(sources[i], i, feeds);
             im.finish();
             ok = true;
         } finally {
             db.close();
             if (!ok) SQLiteDatabase.deleteDatabase(tmp);
         }
-        Db.install(ctx, agency, tmp);
+        return tmp;
+    }
+
+    /** Creates an empty database with the app's schema (for catalogs built from non-GTFS APIs). */
+    static SQLiteDatabase createEmpty(File file) {
+        SQLiteDatabase.deleteDatabase(file);
+        //noinspection ResultOfMethodCallIgnored
+        file.getParentFile().mkdirs();
+        SQLiteDatabase db = SQLiteDatabase.openOrCreateDatabase(file, null);
+        for (String s : SCHEMA) db.execSQL(s);
+        for (String s : INDEXES) db.execSQL(s);
+        return db;
     }
 
     private static void pragma(SQLiteDatabase db, String sql) {
@@ -175,7 +244,7 @@ final class Importer {
 
     // ---------------------------------------------------------------- per-feed import
 
-    private void importFeed(ZipFile zip, int feed, int feeds) throws IOException {
+    private void importFeed(FeedSource zip, int feed, int feeds) throws IOException {
         String px = feed + ":";
         String suffix = feeds > 1 ? " (" + (feed + 1) + "/" + feeds + ")" : "";
         progress.update("Reading routes & stops" + suffix, -1);
@@ -188,16 +257,16 @@ final class Importer {
             if (feedLastDate > 0) validUntil = Math.min(validUntil, feedLastDate);
             readStops(zip, px);
             readTrips(zip, px);
-            readStopTimes(zip, px, "Importing schedules" + suffix);
+            if (!catalog) readStopTimes(zip, px, "Importing schedules" + suffix);
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
         }
     }
 
-    private static Csv open(ZipFile zip, String name) throws IOException {
-        ZipEntry e = entry(zip, name);
-        return e == null ? null : new Csv(zip.getInputStream(e));
+    private static Csv open(FeedSource src, String name) throws IOException {
+        InputStream in = src.open(name);
+        return in == null ? null : new Csv(in);
     }
 
     private static ZipEntry entry(ZipFile zip, String name) {
@@ -211,7 +280,7 @@ final class Importer {
         return null;
     }
 
-    private void readAgency(ZipFile zip) throws IOException {
+    private void readAgency(FeedSource zip) throws IOException {
         try (Csv c = open(zip, "agency.txt")) {
             if (c != null && c.next() && timezone == null) {
                 String tz = c.get(c.col("agency_timezone"));
@@ -220,7 +289,7 @@ final class Importer {
         }
     }
 
-    private void readRoutes(ZipFile zip, String px) throws IOException {
+    private void readRoutes(FeedSource zip, String px) throws IOException {
         try (Csv c = open(zip, "routes.txt")) {
             if (c == null) throw new IOException("Feed has no routes.txt");
             int cId = c.col("route_id"), cShort = c.col("route_short_name"), cLong = c.col("route_long_name");
@@ -280,7 +349,7 @@ final class Importer {
         return id;
     }
 
-    private void readCalendar(ZipFile zip, String px) throws IOException {
+    private void readCalendar(FeedSource zip, String px) throws IOException {
         String[] days = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"};
         try (Csv c = open(zip, "calendar.txt")) {
             if (c != null) {
@@ -317,7 +386,7 @@ final class Importer {
         }
     }
 
-    private void readStops(ZipFile zip, String px) throws IOException {
+    private void readStops(FeedSource zip, String px) throws IOException {
         try (Csv c = open(zip, "stops.txt")) {
             if (c == null) throw new IOException("Feed has no stops.txt");
             int cId = c.col("stop_id"), cCode = c.col("stop_code"), cName = c.col("stop_name");
@@ -342,7 +411,7 @@ final class Importer {
         }
     }
 
-    private void readTrips(ZipFile zip, String px) throws IOException {
+    private void readTrips(FeedSource zip, String px) throws IOException {
         try (Csv c = open(zip, "trips.txt")) {
             if (c == null) throw new IOException("Feed has no trips.txt");
             int cId = c.col("trip_id"), cRoute = c.col("route_id"), cSvc = c.col("service_id");
@@ -356,19 +425,21 @@ final class Importer {
                 tService.add(service(px + c.get(cSvc)));
                 tDir.add(c.getInt(cDir, 0) == 1 ? 1 : 0);
                 tHeadsign.add(c.get(cHs));
+                tGid.add(gid);
                 tStopHeadsign.add(null);
                 tLastSeq.add(Integer.MIN_VALUE);
                 tFirstSeq.add(Integer.MAX_VALUE);
                 tCount.add(0);
+                tPattern.add(0);
             }
         }
     }
 
-    private void readStopTimes(ZipFile zip, String px, String label) throws IOException {
-        ZipEntry e = entry(zip, "stop_times.txt");
-        if (e == null) throw new IOException("Feed has no stop_times.txt");
-        long total = Math.max(1, e.getSize());
-        CountingStream counter = new CountingStream(zip.getInputStream(e));
+    private void readStopTimes(FeedSource zip, String px, String label) throws IOException {
+        InputStream in = zip.open("stop_times.txt");
+        if (in == null) throw new IOException("Feed has no stop_times.txt");
+        long total = Math.max(1, zip.size("stop_times.txt"));
+        CountingStream counter = new CountingStream(in);
         SQLiteStatement ins = db.compileStatement("INSERT OR REPLACE INTO stop_times VALUES(?,?,?,?,?)");
         try (Csv c = new Csv(counter)) {
             int cTrip = c.col("trip_id"), cArr = c.col("arrival_time"), cDep = c.col("departure_time");
@@ -424,6 +495,9 @@ final class Importer {
         }
         tLastSeq.set(trip, last);
         tCount.set(trip, tCount.get(trip) + b.n);
+        int h = tPattern.get(trip);
+        for (int i = 0; i < b.n; i++) h = 31 * h + b.stop[i];
+        tPattern.set(trip, h);
         b.n = 0;
     }
 
@@ -433,15 +507,16 @@ final class Importer {
         progress.update("Building indexes…", -1);
         db.beginTransaction();
         try {
-            SQLiteStatement ins = db.compileStatement("INSERT INTO trips VALUES(?,?,?,?,?,?)");
+            SQLiteStatement ins = db.compileStatement("INSERT INTO trips VALUES(?,?,?,?,?,?,?)");
             for (int t = 0; t < tRoute.size(); t++) {
-                if (tCount.get(t) == 0) continue; // trip without any stop times
+                if (tCount.get(t) == 0 && !catalog) continue; // trip without any stop times
                 ins.bindLong(1, t + 1);
                 ins.bindLong(2, tRoute.get(t));
                 ins.bindLong(3, tService.get(t));
                 ins.bindLong(4, tDir.get(t));
                 ins.bindString(5, headsign(t));
                 ins.bindLong(6, tLastSeq.get(t));
+                ins.bindString(7, tGid.get(t));
                 ins.executeInsert();
             }
             ins.close();
@@ -457,17 +532,20 @@ final class Importer {
             for (String s : INDEXES) db.execSQL(s);
 
             // Trips without any headsign: use the name of the last stop.
-            db.execSQL("UPDATE trips SET headsign = (SELECT s.name FROM stop_times st JOIN stops s ON s.id = st.stop"
-                + " WHERE st.trip = trips.id AND st.seq = trips.last_seq) WHERE headsign = ''");
+            if (!catalog) {
+                db.execSQL("UPDATE trips SET headsign = (SELECT s.name FROM stop_times st JOIN stops s ON s.id = st.stop"
+                    + " WHERE st.trip = trips.id AND st.seq = trips.last_seq) WHERE headsign = ''");
+            }
 
             buildRoutePatterns();
             improveRouteNames();
 
-            db.execSQL("DELETE FROM stops WHERE id NOT IN (SELECT stop FROM stop_routes)");
+            if (!catalog) db.execSQL("DELETE FROM stops WHERE id NOT IN (SELECT stop FROM stop_routes)");
             db.execSQL("DELETE FROM routes WHERE id NOT IN (SELECT route FROM route_dirs)");
 
             putMeta("timezone", timezone == null ? "America/Los_Angeles" : timezone);
             putMeta("schema", String.valueOf(SCHEMA_VERSION));
+            putMeta("kind", catalog ? "catalog" : "full");
             putMeta("imported", String.valueOf(System.currentTimeMillis()));
             putMeta("valid_until", String.valueOf(validUntil == Integer.MAX_VALUE ? 0 : validUntil));
             db.setTransactionSuccessful();
@@ -487,16 +565,29 @@ final class Importer {
         return hs;
     }
 
-    /** For each route + direction: the most common headsign and the stop list of its longest trip. */
+    /**
+     * For each route + direction: the most common headsign, and the stop list of its most common
+     * stopping pattern (ties go to the longer one). The longest trip alone can be a rare variant,
+     * e.g. RTA Route 1's three weekend trips that start three stops earlier.
+     */
     private void buildRoutePatterns() {
         HashMap<Long, Integer> repTrip = new HashMap<>();
         HashMap<Long, HashMap<String, Integer>> headsigns = new HashMap<>();
+        HashMap<Long, HashMap<Integer, Integer>> patterns = new HashMap<>();
+        HashMap<Long, Integer> bestCount = new HashMap<>();
         try (Cursor c = db.rawQuery("SELECT id, route, dir, headsign FROM trips", null)) {
             while (c.moveToNext()) {
                 int trip = c.getInt(0);
                 long key = ((long) c.getInt(1) << 1) | c.getInt(2);
+                HashMap<Integer, Integer> pc = patterns.get(key);
+                if (pc == null) patterns.put(key, pc = new HashMap<>());
+                int n = pc.merge(tPattern.get(trip - 1), 1, Integer::sum);
                 Integer best = repTrip.get(key);
-                if (best == null || tCount.get(trip - 1) > tCount.get(best - 1)) repTrip.put(key, trip);
+                int bc = bestCount.getOrDefault(key, 0);
+                if (best == null || n > bc || (n == bc && tCount.get(trip - 1) > tCount.get(best - 1))) {
+                    repTrip.put(key, trip);
+                    bestCount.put(key, n);
+                }
                 HashMap<String, Integer> counts = headsigns.get(key);
                 if (counts == null) headsigns.put(key, counts = new HashMap<>());
                 counts.merge(c.getString(3), 1, Integer::sum);

@@ -4,7 +4,6 @@ import android.content.Intent;
 import android.os.Bundle;
 
 import java.util.ArrayList;
-import java.util.List;
 
 /** All routes of one agency. */
 public class RoutesActivity extends BaseActivity {
@@ -18,21 +17,26 @@ public class RoutesActivity extends BaseActivity {
             finish();
             return;
         }
-        setHeader(agency.name, "Routes");
+        setHeader(agency.shortName.equals("RTA") ? "RTA" : agency.label());
+        setActions(back(), new Action("Search", R.drawable.ic_search, false,
+            () -> startActivity(new Intent(this, SearchActivity.class))));
     }
 
     @Override
     protected void refresh() {
+        if (agency == null) return;
         load(() -> {
             ArrayList<Row> rows = new ArrayList<>();
             Db db = Db.get(this, agency);
             if (db == null) return rows;
-            List<Db.Route> routes = db.routes();
-            for (Db.Route r : routes) {
-                Row row = Row.of(r.title(), r.subtitle(), () -> startActivity(
-                    new Intent(this, RouteActivity.class).putExtra("agency", agency.id).putExtra("route", r.id)));
+            for (Db.Route r : db.routes()) {
+                Row row = new Row();
+                row.title = r.title();
+                row.subtitle = r.subtitle();
                 row.badge = r.badge();
                 row.badgeColor = MainActivity.routeColor(r);
+                row.onClick = () -> startActivity(
+                    new Intent(this, RouteActivity.class).putExtra("agency", agency.id).putExtra("route", r.id));
                 rows.add(row);
             }
             return rows;

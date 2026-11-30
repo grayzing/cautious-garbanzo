@@ -10,8 +10,8 @@ android {
         applicationId "garbanzo.transit"
         minSdk 31          // Sidephone ships Android 12 (AOSP, no Google Play Services)
         targetSdk 35
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "1.1"
     }
 
     buildTypes {
@@ -41,6 +41,10 @@ android {
                 // Point GTFS_DIR at a folder of downloaded feeds (rta.zip, metrobus.zip, ...) to run
                 // the end-to-end import tests; they are skipped otherwise.
                 systemProperty "gtfs.dir", System.getenv("GTFS_DIR") ?: ""
+                // Set SCREENSHOT_DIR to render every screen at 480 x 640 (ScreenshotTest).
+                systemProperty "screenshot.dir", System.getenv("SCREENSHOT_DIR") ?: ""
+                // LIVE_TESTS=1 runs LiveNetworkTest against the real agency services.
+                systemProperty "live.tests", System.getenv("LIVE_TESTS") ?: ""
                 maxHeapSize = "2g"
                 testLogging { showStandardStreams = true }
             }
