@@ -1,0 +1,55 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "garbanzo.transit"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "garbanzo.transit"
+        minSdk 31          // Sidephone ships Android 12 (AOSP, no Google Play Services)
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt")
+            // Signed with the local debug key so the APK can be sideloaded as-is.
+            // Swap in your own signingConfig before distributing it.
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+    }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            all {
+                // Point GTFS_DIR at a folder of downloaded feeds (rta.zip, metrobus.zip, ...) to run
+                // the end-to-end import tests; they are skipped otherwise.
+                systemProperty "gtfs.dir", System.getenv("GTFS_DIR") ?: ""
+                maxHeapSize = "2g"
+                testLogging { showStandardStreams = true }
+            }
+        }
+    }
+}
+// No runtime dependencies: the app uses only the Android framework, which keeps the APK tiny
+// and works on de-Googled AOSP builds. Test-only dependencies below don't ship in the APK.
+dependencies {
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.robolectric:robolectric:4.14.1"
+}
