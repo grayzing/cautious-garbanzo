@@ -36,7 +36,7 @@ final class Importer {
         void update(String message, int percent);
     }
 
-    static final int SCHEMA_VERSION = 1;
+    static final int SCHEMA_VERSION = 2;
 
     private static final String[] SCHEMA = {
         "CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)",
@@ -79,6 +79,8 @@ final class Importer {
     private final HashMap<String, Integer> tripIds = new HashMap<>();
     private final IntList tRoute = new IntList(), tService = new IntList(), tDir = new IntList();
     private final IntList tLastSeq = new IntList(), tCount = new IntList(), tFirstSeq = new IntList();
+    /** Hash of each trip's stop sequence, to find a route's most common stopping pattern. */
+    private final IntList tPattern = new IntList();
     private final ArrayList<String> tHeadsign = new ArrayList<>(), tStopHeadsign = new ArrayList<>();
 
     private Importer(SQLiteDatabase db, Progress progress) {
@@ -360,6 +362,7 @@ final class Importer {
                 tLastSeq.add(Integer.MIN_VALUE);
                 tFirstSeq.add(Integer.MAX_VALUE);
                 tCount.add(0);
+                tPattern.add(0);
             }
         }
     }
@@ -424,6 +427,9 @@ final class Importer {
         }
         tLastSeq.set(trip, last);
         tCount.set(trip, tCount.get(trip) + b.n);
+        int h = tPattern.get(trip);
+        for (int i = 0; i < b.n; i++) h = 31 * h + b.stop[i];
+        tPattern.set(trip, h);
         b.n = 0;
     }
 
@@ -487,16 +493,29 @@ final class Importer {
         return hs;
     }
 
-    /** For each route + direction: the most common headsign and the stop list of its longest trip. */
+    /**
+     * For each route + direction: the most common headsign, and the stop list of its most common
+     * stopping pattern (ties go to the longer one). The longest trip alone can be a rare variant,
+     * e.g. RTA Route 1's three weekend trips that start three stops earlier.
+     */
     private void buildRoutePatterns() {
         HashMap<Long, Integer> repTrip = new HashMap<>();
         HashMap<Long, HashMap<String, Integer>> headsigns = new HashMap<>();
+        HashMap<Long, HashMap<Integer, Integer>> patterns = new HashMap<>();
+        HashMap<Long, Integer> bestCount = new HashMap<>();
         try (Cursor c = db.rawQuery("SELECT id, route, dir, headsign FROM trips", null)) {
             while (c.moveToNext()) {
                 int trip = c.getInt(0);
                 long key = ((long) c.getInt(1) << 1) | c.getInt(2);
+                HashMap<Integer, Integer> pc = patterns.get(key);
+                if (pc == null) patterns.put(key, pc = new HashMap<>());
+                int n = pc.merge(tPattern.get(trip - 1), 1, Integer::sum);
                 Integer best = repTrip.get(key);
-                if (best == null || tCount.get(trip - 1) > tCount.get(best - 1)) repTrip.put(key, trip);
+                int bc = bestCount.getOrDefault(key, 0);
+                if (best == null || n > bc || (n == bc && tCount.get(trip - 1) > tCount.get(best - 1))) {
+                    repTrip.put(key, trip);
+                    bestCount.put(key, n);
+                }
                 HashMap<String, Integer> counts = headsigns.get(key);
                 if (counts == null) headsigns.put(key, counts = new HashMap<>());
                 counts.merge(c.getString(3), 1, Integer::sum);

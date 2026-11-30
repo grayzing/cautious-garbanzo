@@ -1,14 +1,17 @@
 package garbanzo.transit;
 
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
-import android.view.ViewGroup;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
-import android.widget.LinearLayout;
+import android.widget.FrameLayout;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,15 +25,29 @@ public class SearchActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setHeader("Search stops", null);
+        // SideKit-style text field: a 104-high rounded tile in place of the title.
         input = new EditText(this);
         input.setHint("Stop name or number");
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(dp(8), 0, dp(8), dp(4));
-        root.addView(input, 1, lp);
+        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(Sk.BODY_SMALL));
+        input.setTypeface(Sk.regular(this));
+        input.setTextColor(Sk.WHITE);
+        input.setHintTextColor(Sk.SURFACE_A6);
+        input.setGravity(Gravity.CENTER_VERTICAL);
+        input.setBackground(Sk.round(Sk.SURFACE_A3, px(Sk.ITEM_RADIUS)));
+        input.setForeground(feedback(Sk.ITEM_RADIUS));
+        input.setPadding(px(Sk.ITEM_PADDING), 0, px(Sk.ITEM_PADDING), 0);
+        Drawable icon = getDrawable(R.drawable.ic_search).mutate();
+        icon.setTint(Sk.SURFACE_A6);
+        icon.setBounds(0, 0, px(Sk.ICON), px(Sk.ICON));
+        input.setCompoundDrawablesRelative(icon, null, null, null);
+        input.setCompoundDrawablePadding(px(Sk.ITEM_CONTENT_GAP));
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(px(Sk.PAGE_PADDING), px(Sk.compact(this) ? 10 : 24), px(Sk.PAGE_PADDING), px(Sk.PAGE_PADDING));
+        wrap.addView(input, new FrameLayout.LayoutParams(-1, px(Sk.ITEM_HEIGHT)));
+        setCustomHeader(wrap);
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
@@ -55,23 +72,27 @@ public class SearchActivity extends BaseActivity {
             for (Db db : dbs) {
                 List<Db.Stop> stops = db.searchStops(q, 40);
                 if (stops.isEmpty()) continue;
-                if (dbs.size() > 1) rows.add(Row.section(db.agency.name));
-                for (Db.Stop s : stops) rows.add(stopRow(this, db, s, null));
+                if (dbs.size() > 1) rows.add(Row.section(db.agency.label()));
+                for (Db.Stop s : stops) rows.add(stopRow(this, db, s, null, false));
             }
             return rows;
         }, "No matching stops.");
     }
 
-    /** Shared row for a stop: name, stop number, routes served, optional distance. */
-    static Row stopRow(BaseActivity a, Db db, Db.Stop s, String prefix) {
+    /** Shared row for a stop: name, then stop number and routes served; optional agency and distance. */
+    static Row stopRow(BaseActivity a, Db db, Db.Stop s, String distance, boolean showAgency) {
         StringBuilder sub = new StringBuilder();
-        if (prefix != null) sub.append(prefix).append(" · ");
-        if (!s.code.isEmpty()) sub.append("Stop ").append(s.code).append(" · ");
+        if (showAgency) sub.append(db.agency.shortName);
+        if (!s.code.isEmpty()) sub.append(sub.length() > 0 ? " · " : "").append("Stop ").append(s.code);
         List<Db.Route> rs = db.routesAtStop(s.id);
-        for (int i = 0; i < rs.size(); i++) sub.append(i > 0 ? ", " : "").append(rs.get(i).badge());
-        Row r = Row.of(s.name, sub.toString(), () -> a.startActivity(StopActivity.intent(a, db.agency, s.id, -1)));
-        r.badge = db.agency.shortName.substring(0, Math.min(4, db.agency.shortName.length()));
-        r.badgeColor = 0xFF607D8B;
+        for (int i = 0; i < rs.size(); i++) {
+            sub.append(i == 0 ? (sub.length() > 0 ? " · " : "") : ", ").append(rs.get(i).badge());
+        }
+        Row r = new Row();
+        r.title = s.name;
+        r.subtitle = sub.toString();
+        r.right = distance;
+        r.onClick = () -> a.startActivity(StopActivity.intent(a, db.agency, s.id, -1));
         return r;
     }
 }

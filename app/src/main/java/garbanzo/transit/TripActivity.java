@@ -16,7 +16,7 @@ import java.util.List;
 
 /**
  * One trip's full timetable: departure from the boarding stop and arrival times at every later
- * stop. Tap a later stop to make it your destination; "Track" puts a countdown in the
+ * stop. Pick a later stop to make it your destination; "Track" puts a countdown in the
  * notification shade.
  */
 public class TripActivity extends BaseActivity {
@@ -45,7 +45,8 @@ public class TripActivity extends BaseActivity {
             finish();
             return;
         }
-        addAction("🔔 Track", this::track);
+        setHeader("Trip");
+        setActions(back(), new Action("Track", R.drawable.ic_notifications, false, this::track));
         refreshIntervalMs = 20_000;
     }
 
@@ -57,6 +58,7 @@ public class TripActivity extends BaseActivity {
 
     @Override
     protected void refresh() {
+        if (agency == null) return;
         load(this::buildRows, "This trip is no longer in the schedule.");
     }
 
@@ -77,15 +79,6 @@ public class TripActivity extends BaseActivity {
         }
         if (board == null && !stops.isEmpty()) board = stops.get(0);
         Db.TripStop b = board, d = dest;
-        String title = (route == null ? "" : route.badge() + " ") + "to " + headsign;
-        StringBuilder sub = new StringBuilder();
-        if (b != null) sub.append("Board ").append(b.stop.name).append(' ').append(clock(this, b.dep, db.zone));
-        if (d != null && b != null) {
-            sub.append("\nArrive ").append(d.stop.name).append(' ').append(clock(this, d.arr, db.zone))
-                .append(" · ").append((d.arr - b.dep) / 60).append(" min ride");
-        } else {
-            sub.append("\nTap a later stop to see your arrival time");
-        }
         int boardIndex = 0, destIndex = stops.size(), nextIndex = -1;
         for (int i = 0; i < stops.size(); i++) {
             Db.TripStop s = stops.get(i);
@@ -94,34 +87,55 @@ public class TripActivity extends BaseActivity {
             if (nextIndex < 0 && s.dep >= now) nextIndex = i;
         }
 
+        // Summary card: route, direction, and the ride you've picked.
+        Row head = new Row();
+        head.tone = TONE_MUTED;
+        if (route != null) {
+            head.badge = route.badge();
+            head.badgeColor = MainActivity.routeColor(route);
+        }
+        head.title = towards(headsign);
+        head.titleLines = 2;
+        if (b != null && d != null) {
+            head.subtitle = clock(this, b.dep, db.zone) + " → " + clock(this, d.arr, db.zone)
+                + " · " + (d.arr - b.dep) / 60 + " min ride";
+        } else {
+            head.subtitle = "Pick the stop where you get off";
+        }
+        rows.add(head);
+
         for (int i = 0; i < stops.size(); i++) {
             Db.TripStop s = stops.get(i);
-            Row r = new Row();
             boolean isBoard = s == b, isDest = s == d, after = i > boardIndex;
             long t = isBoard ? s.dep : s.arr;
+            Row r = new Row();
             r.title = s.stop.name;
             r.right = clock(this, t, db.zone);
-            if (isBoard) r.subtitle = "Board here · " + (t >= now ? "departs in " + until(t, now) : "departed");
-            else if (isDest) r.subtitle = "Get off here · " + (t >= now ? "arrives in " + until(t, now) : "arrived");
-            else if (i == nextIndex) r.subtitle = "Next stop";
-            r.highlight = isBoard || isDest;
-            r.dim = i < boardIndex || i > destIndex || t < now - 60;
-            if (i == nextIndex) {
-                r.badge = "▶";
-                r.badgeColor = route == null ? ACCENT : MainActivity.routeColor(route);
+            if (isBoard || isDest) {
+                r.tone = TONE_EMPHASIS;
+                r.subtitle = isBoard
+                    ? "Board · " + (t >= now + 60 ? "departs in " + until(t, now) : t >= now - 60 ? "departs now" : "departed")
+                    : "Get off · " + (t >= now + 60 ? "arrives in " + until(t, now) : t >= now - 60 ? "arriving now" : "arrived");
+                r.rightStrong = true;
+            } else if (i == nextIndex) {
+                r.subtitle = "Next stop";
+            } else {
+                r.kind = COMPACT;
             }
+            if (i == nextIndex && !isBoard && !isDest) r.icon = R.drawable.ic_near_me;
+            r.dim = i < boardIndex || i > destIndex || t < now - 60;
             r.onClick = after
                 ? () -> { destSeq = s.seq; refresh(); }
                 : () -> startActivity(StopActivity.intent(this, agency, s.stop.id, route == null ? -1 : route.id));
             r.onLongClick = () -> startActivity(StopActivity.intent(this, agency, s.stop.id, -1));
             rows.add(r);
         }
-        int focus = boardIndex;
+        int focus = boardIndex + 1; // +1 for the summary card
         runOnUiThread(() -> {
-            setHeader(title, sub.toString());
+            setHeader(route == null ? "Trip" : RouteActivity.routeName(route));
             if (firstLoad) {
                 firstLoad = false;
-                list.post(() -> list.setSelection(Math.max(0, focus - 1)));
+                list.post(() -> list.setSelectionFromTop(focus, px(Sk.ITEM_HEIGHT + Sk.ITEM_GAP)));
             }
         });
         return rows;
@@ -163,7 +177,7 @@ public class TripActivity extends BaseActivity {
             Intent open = intent(this, agency, trip, serviceDate, boardSeq).putExtra("dest", dest.seq)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             Notification n = new Notification.Builder(this, TRACK_CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_menu_recent_history)
+                .setSmallIcon(R.drawable.ic_directions_bus)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))

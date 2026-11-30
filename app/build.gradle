@@ -41,6 +41,8 @@ android {
                 // Point GTFS_DIR at a folder of downloaded feeds (rta.zip, metrobus.zip, ...) to run
                 // the end-to-end import tests; they are skipped otherwise.
                 systemProperty "gtfs.dir", System.getenv("GTFS_DIR") ?: ""
+                // Set SCREENSHOT_DIR to render every screen at 480 x 640 (ScreenshotTest).
+                systemProperty "screenshot.dir", System.getenv("SCREENSHOT_DIR") ?: ""
                 maxHeapSize = "2g"
                 testLogging { showStandardStreams = true }
             }

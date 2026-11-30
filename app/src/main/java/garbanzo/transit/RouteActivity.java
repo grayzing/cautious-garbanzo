@@ -1,7 +1,6 @@
 package garbanzo.transit;
 
 import android.os.Bundle;
-import android.widget.Button;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -10,8 +9,7 @@ import java.util.List;
 public class RouteActivity extends BaseActivity {
     private Agency agency;
     private int routeId, dirIndex;
-    private List<Db.Direction> dirs = new ArrayList<>();
-    private Button switchButton;
+    private int dirCount = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -23,13 +21,7 @@ public class RouteActivity extends BaseActivity {
             return;
         }
         if (savedInstanceState != null) dirIndex = savedInstanceState.getInt("dir");
-        switchButton = addAction("⇄ Other direction", () -> {
-            if (dirs.size() < 2) return;
-            dirIndex = (dirIndex + 1) % dirs.size();
-            refresh();
-            list.setSelection(0);
-        });
-        switchButton.setEnabled(false);
+        setActions(back());
         refreshIntervalMs = 60_000;
     }
 
@@ -39,8 +31,30 @@ public class RouteActivity extends BaseActivity {
         out.putInt("dir", dirIndex);
     }
 
+    /** "Route 15" for numbered routes, the line name for rail ("Metro A Line"). */
+    static String routeName(Db.Route r) {
+        String s = r.shortName;
+        if (!s.isEmpty() && Character.isDigit(s.charAt(0))) return "Route " + s;
+        return r.title();
+    }
+
+    private void updateActions(int dirs) {
+        if (dirs == dirCount) return;
+        dirCount = dirs;
+        if (dirs > 1) {
+            setActions(back(), new Action("Reverse", R.drawable.ic_swap_horiz, false, () -> {
+                dirIndex = (dirIndex + 1) % dirCount;
+                refresh();
+                list.setSelection(0);
+            }));
+        } else {
+            setActions(back());
+        }
+    }
+
     @Override
     protected void refresh() {
+        if (agency == null) return;
         int dirIdx = dirIndex;
         load(() -> {
             ArrayList<Row> rows = new ArrayList<>();
@@ -51,16 +65,24 @@ public class RouteActivity extends BaseActivity {
             if (ds.isEmpty()) return rows;
             Db.Direction dir = ds.get(Math.min(dirIdx, ds.size() - 1));
             runOnUiThread(() -> {
-                dirs = ds;
-                switchButton.setEnabled(ds.size() > 1);
-                setHeader(route.badge() + " · " + route.title(), "To " + dir.headsign);
+                setHeader(routeName(route));
+                updateActions(ds.size());
             });
+            Row head = Row.info(towards(dir.headsign));
+            head.titleLines = 2;
+            head.badge = route.badge();
+            head.badgeColor = MainActivity.routeColor(route);
+            head.kind = STANDARD;
+            head.subtitle = routeName(route).equals(route.title()) ? null : route.title();
+            rows.add(head);
             long now = now();
             for (Db.Stop s : db.routeStops(routeId, dir.dir)) {
-                Row r = Row.of(s.name, s.code.isEmpty() ? null : "Stop " + s.code,
-                    () -> startActivity(StopActivity.intent(this, agency, s.id, routeId)));
+                Row r = new Row();
+                r.kind = COMPACT;
+                r.title = s.name;
                 List<Db.Departure> next = db.departures(s.id, routeId, dir.dir, now, 1);
                 r.right = next.isEmpty() ? "–" : clock(this, next.get(0).time, db.zone);
+                r.onClick = () -> startActivity(StopActivity.intent(this, agency, s.id, routeId));
                 rows.add(r);
             }
             return rows;

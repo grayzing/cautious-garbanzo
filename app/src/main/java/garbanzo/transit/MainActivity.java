@@ -1,6 +1,5 @@
 package garbanzo.transit;
 
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
 
@@ -8,12 +7,17 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Home: saved stops with live countdowns, plus entry points to find stops and routes. */
+/** Home: saved stops with live countdowns, then routes by agency, schedules and settings. */
 public class MainActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setHeader(getString(R.string.app_name), null);
+        setHeader(getString(R.string.app_name));
+        setActions(
+            new Action("Nearby", R.drawable.ic_near_me, false,
+                () -> startActivity(new Intent(this, NearbyActivity.class))),
+            new Action("Search", R.drawable.ic_search, false,
+                () -> startActivity(new Intent(this, SearchActivity.class))));
         refreshIntervalMs = 30_000;
     }
 
@@ -28,42 +32,41 @@ public class MainActivity extends BaseActivity {
         long now = now();
 
         if (dbs.isEmpty()) {
-            rows.add(Row.section("Get started"));
-            rows.add(Row.of("Download schedules",
-                "Pick your agencies: RTA, LA Metro, Omnitrans, Foothill Transit",
+            rows.add(Row.info("Download schedules for RTA, LA Metro, Omnitrans or Foothill Transit to get started."));
+            rows.add(Row.link("Schedules", "Download", R.drawable.ic_download,
                 () -> startActivity(new Intent(this, DataActivity.class))));
+            rows.add(Row.link("Settings", null, R.drawable.ic_settings,
+                () -> startActivity(new Intent(this, SettingsActivity.class))));
             return rows;
         }
 
         List<Favorites.Fav> favs = Favorites.all(this);
         if (!favs.isEmpty()) {
-            rows.add(Row.section("Saved"));
+            rows.add(Row.section("Saved stops"));
             for (Favorites.Fav f : favs) rows.add(favoriteRow(f, now));
         }
 
-        rows.add(Row.section("Find"));
-        rows.add(Row.of("Nearby stops", "Uses GPS", () -> startActivity(new Intent(this, NearbyActivity.class))));
-        rows.add(Row.of("Search stops", "By name or stop number",
-            () -> startActivity(new Intent(this, SearchActivity.class))));
-
         rows.add(Row.section("Routes"));
         for (Db db : dbs) {
-            Row r = Row.of(db.agency.name, null, () -> startActivity(
+            Row r = Row.link(db.agency.label(), null, db.agency.id.equals("metro") ? R.drawable.ic_train
+                : R.drawable.ic_directions_bus, () -> startActivity(
                 new Intent(this, RoutesActivity.class).putExtra("agency", db.agency.id)));
-            r.badge = db.agency.shortName.substring(0, Math.min(4, db.agency.shortName.length()));
-            r.badgeColor = 0xFF607D8B;
             rows.add(r);
         }
 
-        rows.add(Row.section("Schedules"));
+        rows.add(Row.section("More"));
         String warn = null;
         int soon = Db.ymd(LocalDate.now().plusDays(7));
         for (Db db : dbs) {
             long until = db.metaLong("valid_until");
-            if (until > 0 && until < soon) warn = db.agency.shortName + " schedules run out soon. Tap to update.";
+            if (until > 0 && until < soon) warn = db.agency.shortName + " ends soon";
         }
-        rows.add(Row.of("Download & update", warn == null ? "Manage offline schedule data" : warn,
-            () -> startActivity(new Intent(this, DataActivity.class))));
+        Row data = Row.link("Schedules", warn == null ? "Update" : warn, R.drawable.ic_download,
+            () -> startActivity(new Intent(this, DataActivity.class)));
+        if (warn != null) data.tone = TONE_EMPHASIS;
+        rows.add(data);
+        rows.add(Row.link("Settings", null, R.drawable.ic_settings,
+            () -> startActivity(new Intent(this, SettingsActivity.class))));
         return rows;
     }
 
@@ -73,46 +76,58 @@ public class MainActivity extends BaseActivity {
         Db.Stop stop = db == null ? null : db.stopByGid(f.stopGid);
         Db.Route route = db == null || f.routeGid.isEmpty() ? null : db.routeByGid(f.routeGid);
         Row r = new Row();
-        r.onLongClick = () -> new AlertDialog.Builder(this)
-            .setMessage("Remove this saved stop?")
-            .setPositiveButton("Remove", (d, w) -> {
-                Favorites.remove(this, f);
-                refresh();
-            })
-            .setNegativeButton("Cancel", null)
-            .show();
+        r.onLongClick = () -> confirmRemove(f, stop == null ? "this stop" : stop.name);
         if (stop == null || (!f.routeGid.isEmpty() && route == null)) {
             r.title = "Unavailable stop";
-            r.subtitle = "Not in current " + (a == null ? "" : a.shortName) + " schedules. Long-press to remove.";
+            r.subtitle = "Not in current " + (a == null ? "" : a.shortName) + " schedules. Hold OK to remove.";
             r.dim = true;
             return r;
         }
         r.title = stop.name;
-        r.badge = route == null ? "★" : route.badge();
-        r.badgeColor = route == null ? ACCENT : routeColor(route);
+        if (route != null) {
+            r.badge = route.badge();
+            r.badgeColor = routeColor(route);
+        } else {
+            r.icon = R.drawable.ic_bookmark;
+        }
         r.onClick = () -> startActivity(StopActivity.intent(this, a, stop.id, route == null ? -1 : route.id));
 
-        List<Db.Departure> deps = db.departures(stop.id, route == null ? -1 : route.id, -1, now, 4);
+        List<Db.Departure> deps = db.departures(stop.id, route == null ? -1 : route.id, -1, now, 3);
         if (deps.isEmpty()) {
-            r.subtitle = a.shortName + " · no departures in the next 24 h";
+            r.subtitle = "No departures in the next 24 h";
             return r;
         }
         Db.Departure first = deps.get(0);
         r.right = until(first.time, now);
+        r.rightStrong = true;
         StringBuilder sb = new StringBuilder();
-        sb.append(route == null ? first.route.badge() + " " : "").append("to ").append(first.headsign);
-        sb.append(" · ").append(clock(this, first.time, db.zone));
+        if (route == null) sb.append(first.route.badge()).append(" · ");
+        sb.append(towards(first.headsign));
         for (int i = 1; i < deps.size(); i++) {
-            Db.Departure d = deps.get(i);
-            sb.append(i == 1 ? " · then " : ", ");
-            if (route == null) sb.append(d.route.badge()).append(' ');
-            sb.append(clock(this, d.time, db.zone));
+            sb.append(i == 1 ? " · then " : ", ").append(clock(this, deps.get(i).time, db.zone));
         }
         r.subtitle = sb.toString();
         return r;
     }
 
+    private void confirmRemove(Favorites.Fav f, String name) {
+        Row remove = Row.link("Remove", null, 0, () -> {
+            Favorites.remove(this, f);
+            closePage();
+            refresh();
+        });
+        remove.arrow = false;
+        remove.tone = TONE_DANGER;
+        Row keep = Row.link("Keep", null, 0, this::closePage);
+        keep.arrow = false;
+        List<Row> rows = new ArrayList<>();
+        rows.add(Row.info("Remove " + name + " from your saved stops?"));
+        rows.add(remove);
+        rows.add(keep);
+        showPage("Remove stop", rows);
+    }
+
     static int routeColor(Db.Route r) {
-        return r.color == 0 ? ACCENT : r.color;
+        return Sk.routeColor(r.color);
     }
 }

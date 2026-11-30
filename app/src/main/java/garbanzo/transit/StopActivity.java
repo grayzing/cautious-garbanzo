@@ -1,10 +1,8 @@
 package garbanzo.transit;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
-import android.widget.Button;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -15,8 +13,8 @@ public class StopActivity extends BaseActivity {
     private Agency agency;
     private int stopId, routeId;
     private Db.Stop stop;
-    private Button saveButton, routeButton;
     private List<Db.Route> stopRoutes = new ArrayList<>();
+    private Boolean shownSaved;
 
     static Intent intent(Context c, Agency a, int stop, int route) {
         return new Intent(c, StopActivity.class).putExtra("agency", a.id).putExtra("stop", stop)
@@ -34,8 +32,7 @@ public class StopActivity extends BaseActivity {
             finish();
             return;
         }
-        saveButton = addAction("☆ Save", this::toggleSave);
-        routeButton = addAction("Route: all", this::pickRoute);
+        setHeader("Stop");
         refreshIntervalMs = 30_000;
     }
 
@@ -61,37 +58,50 @@ public class StopActivity extends BaseActivity {
             Favorites.add(this, f);
             toast("Saved to home");
         }
-        updateButtons();
+        updateActions(true);
+    }
+
+    private void updateActions(boolean force) {
+        Favorites.Fav f = currentFav();
+        boolean saved = f != null && Favorites.contains(this, f);
+        if (!force && shownSaved != null && shownSaved == saved) return;
+        shownSaved = saved;
+        setActions(
+            new Action(saved ? "Saved" : "Save", saved ? R.drawable.ic_bookmark : R.drawable.ic_bookmark_border,
+                false, this::toggleSave),
+            new Action("Routes", R.drawable.ic_directions_bus, false, this::pickRoute));
     }
 
     private void pickRoute() {
-        if (stopRoutes.size() < 2) return;
-        String[] items = new String[stopRoutes.size() + 1];
-        items[0] = "All routes";
-        for (int i = 0; i < stopRoutes.size(); i++) {
-            Db.Route r = stopRoutes.get(i);
-            items[i + 1] = r.badge() + " · " + r.title();
+        Db db = Db.get(this, agency);
+        if (db == null) return;
+        List<Row> rows = new ArrayList<>();
+        Row all = Row.link("All routes", null, R.drawable.ic_directions_bus, () -> choose(-1));
+        all.arrow = false;
+        if (routeId < 0) all.tone = TONE_EMPHASIS;
+        rows.add(all);
+        for (Db.Route r : stopRoutes) {
+            Row row = new Row();
+            row.badge = r.badge();
+            row.badgeColor = MainActivity.routeColor(r);
+            row.title = r.title();
+            if (r.id == routeId) row.tone = TONE_EMPHASIS;
+            row.onClick = () -> choose(r.id);
+            rows.add(row);
         }
-        new AlertDialog.Builder(this)
-            .setTitle("Show departures for")
-            .setItems(items, (d, which) -> {
-                routeId = which == 0 ? -1 : stopRoutes.get(which - 1).id;
-                refresh();
-            })
-            .show();
+        showPage("Show routes", rows);
     }
 
-    private void updateButtons() {
-        Favorites.Fav f = currentFav();
-        saveButton.setText(f != null && Favorites.contains(this, f) ? "★ Saved" : "☆ Save");
-        Db db = Db.get(this, agency);
-        Db.Route r = db == null || routeId < 0 ? null : db.route(routeId);
-        routeButton.setText(r == null ? "Route: all ▾" : "Route: " + r.badge() + " ▾");
-        routeButton.setEnabled(stopRoutes.size() > 1);
+    private void choose(int route) {
+        routeId = route;
+        closePage();
+        updateActions(true);
+        refresh();
     }
 
     @Override
     protected void refresh() {
+        if (agency == null) return;
         int route = routeId;
         load(() -> {
             ArrayList<Row> rows = new ArrayList<>();
@@ -104,20 +114,29 @@ public class StopActivity extends BaseActivity {
             runOnUiThread(() -> {
                 stop = s;
                 stopRoutes = rs;
-                StringBuilder sub = new StringBuilder(agency.shortName);
-                if (!s.code.isEmpty()) sub.append(" · Stop ").append(s.code);
-                if (!rs.isEmpty()) {
-                    sub.append(" · ");
-                    for (int i = 0; i < rs.size(); i++) sub.append(i > 0 ? ", " : "").append(rs.get(i).badge());
-                }
-                setHeader(s.name, sub.toString());
-                updateButtons();
+                setHeader(s.name);
+                updateActions(false);
             });
+
+            StringBuilder info = new StringBuilder();
+            if (!s.code.isEmpty()) info.append("Stop ").append(s.code);
+            Db.Route only = route >= 0 ? db.route(route) : null;
+            if (only != null) {
+                info.append(info.length() > 0 ? " · " : "").append("Route ").append(only.badge()).append(" only");
+            } else if (!rs.isEmpty()) {
+                info.append(info.length() > 0 ? " · " : "").append(rs.size() == 1 ? "Route " : "Routes ");
+                for (int i = 0; i < rs.size(); i++) info.append(i > 0 ? ", " : "").append(rs.get(i).badge());
+            }
+            Row head = Row.info(info.toString());
+            head.kind = COMPACT;
+            rows.add(head);
+
             for (Db.Departure d : db.departures(stopId, route, -1, now, 40)) {
                 Row r = new Row();
                 r.badge = d.route.badge();
                 r.badgeColor = MainActivity.routeColor(d.route);
-                r.title = "To " + d.headsign;
+                r.title = d.headsign;
+                r.titleLines = 2;
                 String when = clock(this, d.time, db.zone);
                 LocalDate day = db.today(d.time);
                 if (Db.ymd(day) != today) {
@@ -126,10 +145,12 @@ public class StopActivity extends BaseActivity {
                 }
                 r.subtitle = when;
                 r.right = until(d.time, now);
+                r.rightStrong = true;
                 r.onClick = () -> startActivity(TripActivity.intent(this, agency, d.trip, d.serviceDate, d.seq));
                 rows.add(r);
             }
+            if (rows.size() == 1) rows.add(Row.info("No departures in the next 24 hours."));
             return rows;
-        }, "No departures in the next 24 hours.");
+        }, "This stop isn't in the current schedules.");
     }
 }

@@ -27,6 +27,11 @@ final class Agency {
             "https://foothilltransit.rideralerts.com/myStop/GTFS-Zip.ashx"),
     };
 
+    /** Name short enough for a list row on the 2.8" screen. */
+    String label() {
+        return id.equals("rta") ? "Riverside Transit" : name;
+    }
+
     static Agency byId(String id) {
         for (Agency a : ALL) if (a.id.equals(id)) return a;
         return null;

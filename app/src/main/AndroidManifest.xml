@@ -30,8 +30,9 @@
         <activity android:name=".RouteActivity" />
         <activity android:name=".StopActivity" />
         <activity android:name=".TripActivity" />
-        <activity android:name=".SearchActivity" android:windowSoftInputMode="stateVisible|adjustResize" />
+        <activity android:name=".SearchActivity" android:windowSoftInputMode="stateVisible|adjustNothing" />
         <activity android:name=".NearbyActivity" />
+        <activity android:name=".SettingsActivity" />
 
         <service
             android:name=".ImportService"
