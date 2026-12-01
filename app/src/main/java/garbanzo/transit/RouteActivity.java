@@ -101,7 +101,7 @@ public class RouteActivity extends BaseActivity {
                 r.kind = COMPACT;
                 r.title = s.name;
                 List<Db.Departure> next = db.departures(s.id, routeId, dir.dir, now, 1);
-                r.right = next.isEmpty() ? "–" : clock(this, next.get(0).time, db.zone);
+                r.right = next.isEmpty() ? "–" : clock(this, next.get(0).time);
                 r.onClick = () -> startActivity(StopActivity.intent(this, agency, s.id, routeId));
                 rows.add(r);
             }

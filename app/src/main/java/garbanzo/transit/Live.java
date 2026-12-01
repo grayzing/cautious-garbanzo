@@ -13,22 +13,21 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Live arrivals from each agency's real-time service, merged with the offline schedule when one
- * is downloaded.
+ * Live arrivals from each agency's real-time service (see {@link Agency.Live}), merged with the
+ * timetable when one is installed.
  *
- * - RTA: open GTFS-Realtime trip updates (one shared feed for every stop, cached 30 s)
- * - Foothill: the Foothill tracker (Availtec) departures for a stop
+ * - GTFS-Realtime trip updates: RTA (open), MTS, Metrolink, Coaster & Sprinter (built-in keys);
+ *   one shared feed per agency, cached 30 s
+ * - Foothill: its tracker's (Availtec) departures for a stop
  * - Omnitrans: Umo IQ (NextBus) predictions for a stop
- * - LA Metro: Swiftly predictions for a stop; needs the user's own Swiftly API key
+ * - LA Metro: Swiftly predictions for a stop (built-in key)
+ * - Amtrak: Amtraker, a free community API over Amtrak's own train tracker
  */
 final class Live {
     static final String RTA_RT = "https://rtabus.com/gtfsrt/trips";
+    /** Foothill's GTFS-Realtime feed (~450 KB): used only for its live trip view. */
     static final String FOOTHILL_RT =
         "https://foothill_3rdparty.rideralerts.com/myStop/GTFS-Realtime.ashx?&Type=TripUpdate";
-    static final String UMO = "https://webservices.umoiq.com/service/publicJSONFeed";
-    static final String SWIFTLY = "https://api.goswift.ly/real-time/";
-    static final String SWIFTLY_KEY_FORM =
-        "https://docs.google.com/forms/d/e/1FAIpQLScy9Jye91QPSTS3WVEU-13es0A1rT9Ep5JhAmXUZEiop7fmIw/viewform";
 
     /** One upcoming bus/train at a stop. */
     static final class Arrival {
@@ -42,6 +41,8 @@ final class Live {
         /** GTFS trip gid used to match the offline schedule, and whether to match it as a prefix. */
         String tripGid;
         boolean tripGidPrefix;
+        /** Amtrak train number, matched against the timetable's trip_short_name. */
+        String tripShort = "";
         /** Set when the trip is in the offline schedule, so its full timetable can be shown. */
         int trip = -1, seq = -1, serviceDate;
     }
@@ -53,28 +54,23 @@ final class Live {
         boolean live;
         /** Why live data is missing (null when fine). */
         String problem;
-        boolean needsKey;
+        /** This build has no API key for the agency's live source. */
+        boolean noKey;
     }
 
-    static final class NeedsKey extends IOException {
-        NeedsKey() {
-            super("LA Metro live times need a Swiftly key");
+    /** The build has no API key for this agency's live source (see Keys). */
+    static final class NoKey extends IOException {
+        NoKey(Agency a) {
+            super("No live-data key for " + a.shortName + " in this build");
         }
     }
 
     private Live() {}
 
-    static boolean needsKey(Agency a) {
-        return a.id.equals("metro");
-    }
-
-    static String metroKey(Context c) {
-        return Sk.prefs(c).getString("metro_key", "").trim();
-    }
-
-    /** RTA and Foothill publish GTFS-Realtime, so a trip's times can be shown without the schedule. */
+    /** Whether a trip's live times along every stop are available (not just at one stop). */
     static boolean hasLiveTrips(Agency a) {
-        return a.id.equals("rta") || a.id.equals("foothill");
+        return Keys.available(a) && (a.live == Agency.Live.GTFS_RT || a.live == Agency.Live.AVAILTEC
+            || a.live == Agency.Live.AMTRAKER);
     }
 
     // ---------------------------------------------------------------- board
@@ -89,9 +85,9 @@ final class Live {
         try {
             live = fetch(c, db, stop, now);
             b.live = true;
-        } catch (NeedsKey e) {
-            b.needsKey = true;
-            b.problem = "Add a Swiftly key in Settings for live Metro times";
+        } catch (NoKey e) {
+            b.noKey = true;
+            b.problem = "Live times aren't set up in this build";
         } catch (Http.Status e) {
             b.problem = e.code == 401 || e.code == 403 ? "Live service rejected the key"
                 : "Live service unavailable (" + e.code + ")";
@@ -107,6 +103,7 @@ final class Live {
     /** Merges live arrivals into the board, replacing the scheduled time of trips that are tracked. */
     static void merge(Board b, Db db, Db.Stop stop, int routeFilter, long now, int max, List<Arrival> live) {
         HashMap<Integer, Arrival> scheduled = new HashMap<>();
+        HashMap<String, Arrival> byTrainNumber = new HashMap<>();
         if (db.isFull()) {
             for (Db.Departure d : db.departures(stop.id, routeFilter, -1, now, max)) {
                 Arrival a = new Arrival();
@@ -117,13 +114,22 @@ final class Live {
                 a.trip = d.trip;
                 a.seq = d.seq;
                 a.serviceDate = d.serviceDate;
+                a.tripShort = d.tripShort;
                 scheduled.put(d.trip, a);
+                if (!d.tripShort.isEmpty()) byTrainNumber.putIfAbsent(d.tripShort, a);
                 b.items.add(a);
             }
         }
         int today = Db.ymd(db.today(now));
         for (Arrival a : live) {
             if (routeFilter >= 0 && (a.route == null || a.route.id != routeFilter)) continue;
+            Arrival train = a.tripShort.isEmpty() ? null : byTrainNumber.get(a.tripShort);
+            if (train != null) { // Amtrak: same train number as a scheduled departure
+                train.time = a.time;
+                train.live = a.live;
+                train.rtTrip = a.rtTrip;
+                continue;
+            }
             if (db.isFull() && a.tripGid != null) {
                 Object[] t = db.tripByGid(a.tripGid, a.tripGidPrefix);
                 if (t != null) {
@@ -149,20 +155,19 @@ final class Live {
 
     /** Live arrivals at a stop from the agency's real-time service. */
     static List<Arrival> fetch(Context c, Db db, Db.Stop stop, long now) throws Exception {
-        switch (db.agency.id) {
-            case "rta": return rta(db, stop, now);
-            case "foothill": return foothill(db, stop);
-            case "omni": return omnitrans(db, stop);
-            case "metro": return metro(c, db, stop, now);
+        Agency a = db.agency;
+        if (!Keys.available(a)) throw new NoKey(a);
+        switch (a.live) {
+            case GTFS_RT: return fromTripUpdates(db, feed(a), rawId(stop.gid));
+            case AVAILTEC: return foothill(db, stop);
+            case UMO: return omnitrans(db, stop);
+            case SWIFTLY: return metro(db, stop, now);
+            case AMTRAKER: return amtraker(db, stop);
             default: return new ArrayList<>();
         }
     }
 
     // ---------------------------------------------------------------- RTA: GTFS-Realtime
-
-    private static List<Arrival> rta(Db db, Db.Stop stop, long now) throws IOException {
-        return fromTripUpdates(db, feed(RTA_RT), rawId(stop.gid));
-    }
 
     static List<Arrival> fromTripUpdates(Db db, List<Gtfsrt.TripUpdate> feed, String stopId) {
         List<Arrival> out = new ArrayList<>();
@@ -174,6 +179,7 @@ final class Live {
                 if (su.skipped || !su.stopId.equals(stopId) || su.time() == 0) continue;
                 Arrival a = new Arrival();
                 a.route = db.routeByGid("0:" + tu.routeId);
+                if (a.route == null) a.route = db.routeByShort(tu.routeId);
                 a.routeLabel = a.route != null ? a.route.badge() : tu.routeId;
                 a.time = su.time();
                 a.live = true;
@@ -193,7 +199,7 @@ final class Live {
 
     private static List<Arrival> foothill(Db db, Db.Stop stop) throws Exception {
         if (stop.code.isEmpty()) return new ArrayList<>();
-        return parseFoothill(db, Http.text(Catalog.FOOTHILL_API + "/StopDepartures/Get/" + stop.code));
+        return parseFoothill(db, Http.text(db.agency.liveUrl + "/StopDepartures/Get/" + stop.code));
     }
 
     static List<Arrival> parseFoothill(Db db, String body) throws Exception {
@@ -254,7 +260,7 @@ final class Live {
 
     private static List<Arrival> omnitrans(Db db, Db.Stop stop) throws Exception {
         if (stop.code.isEmpty()) return new ArrayList<>();
-        return parseUmo(db, Http.text(UMO + "?command=predictions&a=omnitrans&stopId=" + stop.code));
+        return parseUmo(db, Http.text(db.agency.liveUrl + "?command=predictions&a=omnitrans&stopId=" + stop.code));
     }
 
     static List<Arrival> parseUmo(Db db, String body) throws Exception {
@@ -301,13 +307,11 @@ final class Live {
 
     // ---------------------------------------------------------------- LA Metro: Swiftly
 
-    private static List<Arrival> metro(Context c, Db db, Db.Stop stop, long now) throws Exception {
-        String key = metroKey(c);
-        if (key.isEmpty()) throw new NeedsKey();
+    private static List<Arrival> metro(Db db, Db.Stop stop, long now) throws Exception {
         boolean rail = stop.gid.startsWith("1:");
         String agency = rail ? "lametro-rail" : "lametro";
-        String body = Http.get(SWIFTLY + agency + "/predictions?stop=" + rawId(stop.gid),
-            Map.of("Authorization", key)).text();
+        String body = Http.get(db.agency.liveUrl + agency + "/predictions?stop=" + rawId(stop.gid),
+            Map.of("Authorization", Keys.get(Agency.Key.SWIFTLY))).text();
         return parseSwiftly(db, body, rail ? "1:" : "0:", now);
     }
 
@@ -377,8 +381,23 @@ final class Live {
 
     private static final HashMap<String, Object[]> FEEDS = new HashMap<>();
 
+    /** An agency's GTFS-Realtime trip updates, with its built-in key. */
+    static List<Gtfsrt.TripUpdate> feed(Agency a) throws IOException {
+        String key = Keys.get(a.key);
+        switch (a.key) {
+            case MTS: return feed(a.liveUrl + "?key=" + key, null);
+            case METROLINK: return feed(a.liveUrl, Map.of("X-Api-Key", key));
+            case SWIFTLY: return feed(a.liveUrl, Map.of("Authorization", key));
+            default: return feed(a.liveUrl, null);
+        }
+    }
+
     /** A GTFS-Realtime feed, cached for 30 s and shared by every stop and screen. */
     static List<Gtfsrt.TripUpdate> feed(String url) throws IOException {
+        return feed(url, null);
+    }
+
+    private static List<Gtfsrt.TripUpdate> feed(String url, Map<String, String> headers) throws IOException {
         synchronized (FEEDS) {
             Object[] hit = FEEDS.get(url);
             if (hit != null && System.currentTimeMillis() - (Long) hit[0] < 30_000) {
@@ -386,19 +405,116 @@ final class Live {
                 return l;
             }
         }
-        List<Gtfsrt.TripUpdate> list = Gtfsrt.parse(Http.get(url, null).body);
+        List<Gtfsrt.TripUpdate> list = Gtfsrt.parse(Http.get(url, headers).body);
         synchronized (FEEDS) {
             FEEDS.put(url, new Object[] {System.currentTimeMillis(), list});
         }
         return list;
     }
 
-    /** Live predictions for one trip (RTA and Foothill only), or null if it isn't being tracked. */
-    static Gtfsrt.TripUpdate trip(Agency a, String rtTrip) throws IOException {
-        String url = a.id.equals("rta") ? RTA_RT : a.id.equals("foothill") ? FOOTHILL_RT : null;
-        if (url == null || rtTrip == null || rtTrip.isEmpty()) return null;
-        for (Gtfsrt.TripUpdate tu : feed(url)) if (tu.tripId.equals(rtTrip)) return tu;
+    /** Live predictions for one trip at every stop, or null if it isn't being tracked. */
+    static Gtfsrt.TripUpdate trip(Agency a, String rtTrip) throws Exception {
+        if (rtTrip == null || rtTrip.isEmpty() || !Keys.available(a)) return null;
+        if (a.live == Agency.Live.AMTRAKER) {
+            return amtrakTrip(Http.text(a.liveUrl + "/trains/" + rtTrip));
+        }
+        List<Gtfsrt.TripUpdate> feed = a.live == Agency.Live.GTFS_RT ? feed(a)
+            : a.live == Agency.Live.AVAILTEC ? feed(FOOTHILL_RT) : null;
+        if (feed == null) return null;
+        for (Gtfsrt.TripUpdate tu : feed) if (tu.tripId.equals(rtTrip)) return tu;
         return null;
+    }
+
+    // ---------------------------------------------------------------- Amtrak: Amtraker
+
+    /** Trains due at an Amtrak station (station code = GTFS stop_id), limited to the agency's routes. */
+    private static List<Arrival> amtraker(Db db, Db.Stop stop) throws Exception {
+        String code = rawId(stop.gid);
+        JSONObject st = new JSONObject(Http.text(db.agency.liveUrl + "/stations/" + code)).optJSONObject(code);
+        List<String> trains = new ArrayList<>();
+        JSONArray ids = st == null ? null : st.optJSONArray("trains");
+        if (ids != null) {
+            for (int i = 0; i < ids.length(); i++) {
+                try {
+                    trains.add(Http.text(db.agency.liveUrl + "/trains/" + ids.getString(i)));
+                } catch (IOException ignored) {
+                    // one train failing shouldn't hide the others
+                }
+            }
+        }
+        return parseAmtraker(db, code, trains);
+    }
+
+    /** Amtraker train JSON ({"562":[{routeName, trainNum, trainID, destName, stations:[...]}]}) → arrivals. */
+    static List<Arrival> parseAmtraker(Db db, String code, List<String> trainBodies) throws Exception {
+        List<Arrival> out = new ArrayList<>();
+        for (String body : trainBodies) {
+            JSONObject root = new JSONObject(body);
+            for (java.util.Iterator<String> it = root.keys(); it.hasNext(); ) {
+                JSONArray arr = root.optJSONArray(it.next());
+                if (arr == null) continue;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject t = arr.getJSONObject(i);
+                    Db.Route route = db.routeByLongName(t.optString("routeName"));
+                    if (route == null) continue; // not a route this app covers
+                    JSONArray stations = t.optJSONArray("stations");
+                    if (stations == null) continue;
+                    for (int k = 0; k < stations.length() - 1; k++) { // the last station is arrival-only
+                        JSONObject s = stations.getJSONObject(k);
+                        if (!code.equals(s.optString("code")) || "Departed".equals(s.optString("status"))) continue;
+                        String dep = s.optString("dep", "");
+                        long time = isoSeconds(dep.isEmpty() ? s.optString("schDep") : dep);
+                        if (time <= 0) break;
+                        Arrival a = new Arrival();
+                        a.route = route;
+                        a.routeLabel = route.badge();
+                        a.headsign = t.optString("destName", "");
+                        a.time = time;
+                        a.live = "Active".equals(t.optString("trainState")) && !dep.isEmpty();
+                        a.rtTrip = t.optString("trainID", "");
+                        a.tripShort = t.optString("trainNum", "");
+                        out.add(a);
+                        break;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /** An Amtraker train as a trip update (stop ids are station codes, like the Amtrak GTFS). */
+    static Gtfsrt.TripUpdate amtrakTrip(String body) throws Exception {
+        JSONObject root = new JSONObject(body);
+        for (java.util.Iterator<String> it = root.keys(); it.hasNext(); ) {
+            JSONArray arr = root.optJSONArray(it.next());
+            if (arr == null || arr.length() == 0) continue;
+            JSONObject t = arr.getJSONObject(0);
+            Gtfsrt.TripUpdate tu = new Gtfsrt.TripUpdate();
+            tu.tripId = t.optString("trainID", "");
+            tu.routeId = t.optString("routeName", "");
+            JSONArray stations = t.optJSONArray("stations");
+            for (int i = 0; stations != null && i < stations.length(); i++) {
+                JSONObject s = stations.getJSONObject(i);
+                Gtfsrt.StopUpdate su = new Gtfsrt.StopUpdate();
+                su.seq = i;
+                su.stopId = s.optString("code", "");
+                String arrTime = s.optString("arr", ""), depTime = s.optString("dep", "");
+                su.arrival = isoSeconds(arrTime.isEmpty() ? s.optString("schArr") : arrTime);
+                su.departure = isoSeconds(depTime.isEmpty() ? s.optString("schDep") : depTime);
+                tu.stops.add(su);
+            }
+            return tu;
+        }
+        return null;
+    }
+
+    private static long isoSeconds(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        try {
+            return java.time.OffsetDateTime.parse(s).toEpochSecond();
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     /** "0:1234" → "1234". */

@@ -546,9 +546,13 @@ abstract class BaseActivity extends Activity {
         return t;
     }
 
-    static String clock(Context c, long epochSec, ZoneId zone) {
+    /**
+     * Clock time in the phone's time zone. (GTFS times are relative to the agency's zone, which for
+     * Amtrak is New York, so timetable math uses Db.zone but display never does.)
+     */
+    static String clock(Context c, long epochSec) {
         java.text.DateFormat f = android.text.format.DateFormat.getTimeFormat(c);
-        f.setTimeZone(TimeZone.getTimeZone(zone));
+        f.setTimeZone(TimeZone.getDefault());
         return f.format(new Date(epochSec * 1000));
     }
 

@@ -69,7 +69,7 @@ final class Importer {
         void update(String message, int percent);
     }
 
-    static final int SCHEMA_VERSION = 3;
+    static final int SCHEMA_VERSION = 4;
 
     private static final String[] SCHEMA = {
         "CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)",
@@ -77,7 +77,7 @@ final class Importer {
         "CREATE TABLE stops(id INTEGER PRIMARY KEY, gid TEXT, code TEXT, name TEXT, lat REAL, lon REAL)",
         "CREATE TABLE calendar(service INT, days INT, start_date INT, end_date INT)",
         "CREATE TABLE cal_dates(service INT, date INT, type INT)",
-        "CREATE TABLE trips(id INTEGER PRIMARY KEY, route INT, service INT, dir INT, headsign TEXT, last_seq INT, gid TEXT)",
+        "CREATE TABLE trips(id INTEGER PRIMARY KEY, route INT, service INT, dir INT, headsign TEXT, last_seq INT, gid TEXT, short TEXT)",
         "CREATE TABLE stop_times(trip INT, seq INT, stop INT, arr INT, dep INT, PRIMARY KEY(trip, seq)) WITHOUT ROWID",
         "CREATE TABLE route_dirs(route INT, dir INT, headsign TEXT, PRIMARY KEY(route, dir)) WITHOUT ROWID",
         "CREATE TABLE route_stops(route INT, dir INT, ord INT, stop INT, PRIMARY KEY(route, dir, ord)) WITHOUT ROWID",
@@ -118,13 +118,17 @@ final class Importer {
     /** Hash of each trip's stop sequence, to find a route's most common stopping pattern. */
     private final IntList tPattern = new IntList();
     private final ArrayList<String> tHeadsign = new ArrayList<>(), tStopHeadsign = new ArrayList<>(), tGid = new ArrayList<>();
+    /** trip_short_name: Amtrak's train number, used to match live trains to the timetable. */
+    private final ArrayList<String> tShort = new ArrayList<>();
+    private final Agency.RouteFilter routeFilter;
     /** Catalog mode: routes, stops and trips only (no stop times), for live-only use. */
     private final boolean catalog;
 
-    private Importer(SQLiteDatabase db, Progress progress, boolean catalog) {
+    private Importer(SQLiteDatabase db, Progress progress, boolean catalog, Agency.RouteFilter routeFilter) {
         this.db = db;
         this.progress = progress;
         this.catalog = catalog;
+        this.routeFilter = routeFilter;
     }
 
     /** Downloads, imports and atomically installs the database for {@code agency}. */
@@ -155,7 +159,7 @@ final class Importer {
         try {
             FeedSource[] sources = new FeedSource[zips.length];
             for (int i = 0; i < zips.length; i++) sources[i] = new ZipFileSource(open[i] = new ZipFile(zips[i]));
-            File db = build(ctx, agency.id + ".import.db", sources, progress, false);
+            File db = build(ctx, agency.id + ".import.db", sources, progress, false, agency.routes);
             Db.install(ctx, agency, db);
         } finally {
             for (ZipFile z : open) if (z != null) z.close();
@@ -167,11 +171,16 @@ final class Importer {
      * returns the file. Used for live mode, where only stop names and locations are needed.
      */
     static File buildCatalog(Context ctx, Agency agency, FeedSource[] sources, Progress progress) throws IOException {
-        return build(ctx, agency.id + ".catalog.import.db", sources, progress, true);
+        return build(ctx, agency.id + ".catalog.import.db", sources, progress, true, agency.routes);
     }
 
-    private static File build(Context ctx, String name, FeedSource[] sources, Progress progress, boolean catalog)
-        throws IOException {
+    /** Full timetable from any sources (e.g. remote zips read by range), installed as the agency's schedule. */
+    static void buildSchedule(Context ctx, Agency agency, FeedSource[] sources, Progress progress) throws IOException {
+        Db.install(ctx, agency, build(ctx, agency.id + ".import.db", sources, progress, false, agency.routes));
+    }
+
+    private static File build(Context ctx, String name, FeedSource[] sources, Progress progress, boolean catalog,
+        Agency.RouteFilter routeFilter) throws IOException {
         int feeds = sources.length;
         File tmp = ctx.getDatabasePath(name);
         //noinspection ResultOfMethodCallIgnored
@@ -184,7 +193,7 @@ final class Importer {
             pragma(db, "PRAGMA synchronous=OFF");
             pragma(db, "PRAGMA cache_size=-16000");
             for (String s : SCHEMA) db.execSQL(s);
-            Importer im = new Importer(db, progress, catalog);
+            Importer im = new Importer(db, progress, catalog, routeFilter);
             for (int i = 0; i < feeds; i++) im.importFeed(sources[i], i, feeds);
             im.finish();
             ok = true;
@@ -300,11 +309,10 @@ final class Importer {
                 String gid = px + c.get(cId);
                 if (routeIds.containsKey(gid)) continue;
                 String shortName = c.get(cShort), longName = c.get(cLong), desc = c.get(cDesc);
+                if (routeFilter != null && !routeFilter.keep(c.get(cId), shortName, longName, c.getInt(cType, 3))) continue;
                 if (shortName.isEmpty()) {
                     // e.g. LA Metro rail: "Metro A Line" -> "A"; Omnitrans "sbX Green Line" -> "sbX"
-                    Matcher m = LINE_LETTER.matcher(longName);
-                    String first = longName.split(" ", 2)[0];
-                    shortName = m.find() ? m.group(1) : first.length() <= 4 ? first : "";
+                    shortName = badgeFor(longName);
                 }
                 int id = routeIds.size() + 1;
                 routeIds.put(gid, id);
@@ -323,6 +331,25 @@ final class Importer {
             }
             ins.close();
         }
+    }
+
+    /**
+     * A short badge for routes without route_short_name: "Metro A Line" → "A", "sbX Green Line" →
+     * "sbX", "COASTER" → "Coaster", "Pacific Surfliner" → "PS".
+     */
+    static String badgeFor(String longName) {
+        Matcher m = LINE_LETTER.matcher(longName);
+        if (m.find()) return m.group(1);
+        String[] words = longName.trim().split("\\s+");
+        if (words.length == 0 || words[0].isEmpty()) return "";
+        if (words[0].length() <= 4) return words[0];
+        if (words.length == 1) {
+            String w = words[0];
+            return w.length() <= 8 ? w.charAt(0) + w.substring(1).toLowerCase(java.util.Locale.US) : w.substring(0, 1);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String w : words) if (!w.isEmpty() && sb.length() < 3) sb.append(Character.toUpperCase(w.charAt(0)));
+        return sb.toString();
     }
 
     private static int leadingNumber(String s) {
@@ -415,7 +442,7 @@ final class Importer {
         try (Csv c = open(zip, "trips.txt")) {
             if (c == null) throw new IOException("Feed has no trips.txt");
             int cId = c.col("trip_id"), cRoute = c.col("route_id"), cSvc = c.col("service_id");
-            int cHs = c.col("trip_headsign"), cDir = c.col("direction_id");
+            int cHs = c.col("trip_headsign"), cDir = c.col("direction_id"), cShortName = c.col("trip_short_name");
             while (c.next()) {
                 Integer route = routeIds.get(px + c.get(cRoute));
                 String gid = px + c.get(cId);
@@ -426,6 +453,7 @@ final class Importer {
                 tDir.add(c.getInt(cDir, 0) == 1 ? 1 : 0);
                 tHeadsign.add(c.get(cHs));
                 tGid.add(gid);
+                tShort.add(c.get(cShortName));
                 tStopHeadsign.add(null);
                 tLastSeq.add(Integer.MIN_VALUE);
                 tFirstSeq.add(Integer.MAX_VALUE);
@@ -507,7 +535,7 @@ final class Importer {
         progress.update("Building indexes…", -1);
         db.beginTransaction();
         try {
-            SQLiteStatement ins = db.compileStatement("INSERT INTO trips VALUES(?,?,?,?,?,?,?)");
+            SQLiteStatement ins = db.compileStatement("INSERT INTO trips VALUES(?,?,?,?,?,?,?,?)");
             for (int t = 0; t < tRoute.size(); t++) {
                 if (tCount.get(t) == 0 && !catalog) continue; // trip without any stop times
                 ins.bindLong(1, t + 1);
@@ -517,6 +545,7 @@ final class Importer {
                 ins.bindString(5, headsign(t));
                 ins.bindLong(6, tLastSeq.get(t));
                 ins.bindString(7, tGid.get(t));
+                ins.bindString(8, tShort.get(t));
                 ins.executeInsert();
             }
             ins.close();

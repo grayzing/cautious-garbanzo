@@ -76,7 +76,7 @@ public class SearchActivity extends BaseActivity {
                 return rows;
             }
             for (Db db : dbs) {
-                List<Db.Stop> stops = db.searchStops(q, 40);
+                List<Db.Stop> stops = db.searchStops(q, dbs.size() > 3 ? 12 : 40);
                 if (stops.isEmpty()) continue;
                 if (dbs.size() > 1) rows.add(Row.section(db.agency.label()));
                 for (Db.Stop s : stops) rows.add(stopRow(this, db, s, null, false));

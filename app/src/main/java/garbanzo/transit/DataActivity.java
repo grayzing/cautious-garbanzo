@@ -18,6 +18,7 @@ public class DataActivity extends BaseActivity implements ImportService.Listener
             case "metro": return "about 88 MB";
             case "omni": return "about 7 MB";
             case "foothill": return "about 22 MB";
+            case "mts": return "about 40 MB";
             default: return "";
         }
     }
@@ -29,7 +30,7 @@ public class DataActivity extends BaseActivity implements ImportService.Listener
         setActions(back(), new Action("Update", R.drawable.ic_refresh, false, () -> {
             int n = 0;
             for (Agency a : Agency.ALL) {
-                if (Db.file(this, a).exists()) {
+                if (!a.autoSchedule && Db.file(this, a).exists()) {
                     ImportService.enqueue(this, a);
                     n++;
                 }
@@ -61,8 +62,15 @@ public class DataActivity extends BaseActivity implements ImportService.Listener
     protected void refresh() {
         ArrayList<Row> rows = new ArrayList<>();
         rows.add(Row.info("Live times work without these. Download an agency's schedule for later departures, "
-            + "arrival times along every trip, stops along routes, and use without a connection."));
-        for (Agency a : Agency.ALL) rows.add(row(a));
+            + "arrival times along every trip, stops along routes, and use without a connection. "
+            + "Rail timetables (Metrolink, Amtrak, Coaster & Sprinter) are small and always included."));
+        for (String region : Agency.REGIONS) {
+            List<Row> group = new ArrayList<>();
+            for (Agency a : Agency.enabled(this, region)) if (!a.autoSchedule) group.add(row(a));
+            if (group.isEmpty()) continue;
+            rows.add(Row.section(region));
+            rows.addAll(group);
+        }
         setRows(rows, "");
     }
 

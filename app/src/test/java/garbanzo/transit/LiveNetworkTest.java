@@ -35,7 +35,7 @@ public class LiveNetworkTest {
             Catalog.build(ctx, a);
             Db db = Db.get(ctx, a);
             assertNotNull(db);
-            assertFalse(db.isFull());
+            assertTrue(a.id + ": rail gets its timetable, others a stop list", db.isFull() == a.autoSchedule);
             System.out.printf("CATALOG %s %d ms, %d KB on disk, %d routes%n", a.id, (System.nanoTime() - t0) / 1_000_000,
                 Db.catalogFile(ctx, a).length() / 1024, db.routes().size());
             assertFalse(db.routes().isEmpty());
@@ -64,8 +64,37 @@ public class LiveNetworkTest {
         Db.Stop ww = metro.stopByCode("5775");
         assertNotNull(ww);
         Live.Board mb = Live.board(ctx, metro, ww, -1, now, 5);
-        System.out.println("BOARD metro " + ww.name + ": needsKey=" + mb.needsKey + " problem=" + mb.problem);
-        assertTrue("without a key Metro should ask for one", mb.needsKey);
+        System.out.println("BOARD metro " + ww.name + ": noKey=" + mb.noKey + " problem=" + mb.problem);
+        if (!Keys.available(Agency.byId("metro"))) assertTrue("a build without a key says so", mb.noKey);
+
+        // Amtrak via Amtraker (no key): LA Union Station is served by both covered lines.
+        Db amtrak = Db.get(ctx, Agency.byId("amtrak"));
+        assertTrue("Amtrak's timetable is included automatically", amtrak.isFull());
+        assertNotNull("route filter kept the Surfliner", amtrak.routeByLongName("Pacific Surfliner"));
+        assertTrue("route filter dropped other Amtrak lines", amtrak.routes().size() == 2);
+        Db.Stop lax = amtrak.stopByGid("0:LAX");
+        assertNotNull(lax);
+        assertTrue("national stations outside these lines are dropped", amtrak.stopByGid("0:CHI") == null);
+        check(ctx, amtrak, lax, now, false);
+
+        // Key-gated agencies: without keys they still show their timetables (rail) or say why not.
+        for (String id : new String[] {"metrolink", "nctd", "mts"}) {
+            Db d = Db.get(ctx, Agency.byId(id));
+            Db.Stop sample = null;
+            for (Db.Route r : d.routes()) {
+                List<Db.Direction> dirs = d.directions(r.id);
+                if (dirs.isEmpty()) continue;
+                List<Db.Stop> ss = d.routeStops(r.id, dirs.get(0).dir);
+                if (!ss.isEmpty()) {
+                    sample = ss.get(ss.size() / 2);
+                    break;
+                }
+            }
+            Live.Board b = Live.board(ctx, d, sample == null ? d.searchStops("a", 1).get(0) : sample, -1, now, 4);
+            System.out.println("BOARD " + id + ": full=" + d.isFull() + " live=" + b.live + " noKey=" + b.noKey
+                + " problem=" + b.problem + " items=" + b.items.size());
+            if (!Keys.available(Agency.byId(id))) assertTrue(id + " without a key", b.noKey);
+        }
 
         ZipRange zr = new ZipRange(Agency.byId("metro").feedUrls[0]);
         for (String f : new String[] {"routes.txt", "stops.txt", "trips.txt", "calendar.txt", "calendar_dates.txt", "agency.txt"}) {

@@ -60,9 +60,9 @@ public class TripActivity extends BaseActivity {
             .putExtra("boardKey", board == null ? "" : liveKey(a, board));
     }
 
-    /** How GTFS-Realtime names a stop: RTA uses the GTFS stop_id, Foothill the stop number. */
+    /** How live trip data names a stop: Foothill uses the stop number, the others the GTFS stop_id. */
     private static String liveKey(Agency a, Db.Stop s) {
-        return a.id.equals("foothill") ? s.code : Live.rawId(s.gid);
+        return a.live == Agency.Live.AVAILTEC ? s.code : Live.rawId(s.gid);
     }
 
     @Override
@@ -85,7 +85,7 @@ public class TripActivity extends BaseActivity {
         setHeader("Trip");
         setActions(back(), new Action("Track", R.drawable.ic_notifications, false, this::track));
         // Foothill's live feed is ~450 KB, so refresh it less often.
-        refreshIntervalMs = agency.id.equals("foothill") ? 60_000 : 20_000;
+        refreshIntervalMs = agency.live == Agency.Live.AVAILTEC ? 60_000 : 20_000;
     }
 
     @Override
@@ -108,7 +108,11 @@ public class TripActivity extends BaseActivity {
         Gtfsrt.TripUpdate tu = null;
         String rt = rtTrip;
         if (Live.hasLiveTrips(agency)) {
-            if ((rt == null || rt.isEmpty()) && trip >= 0) {
+            if ((rt == null || rt.isEmpty()) && trip >= 0 && agency.live == Agency.Live.AMTRAKER) {
+                // Amtraker names a run by train number and the day of the month it started.
+                String num = db.tripShort(trip);
+                if (num != null && !num.isEmpty()) rt = num + "-" + (serviceDate % 100);
+            } else if ((rt == null || rt.isEmpty()) && trip >= 0) {
                 String gid = db.tripGid(trip);
                 if (gid != null) {
                     rt = Live.rawId(gid);
@@ -156,7 +160,7 @@ public class TripActivity extends BaseActivity {
                 if (su.skipped || su.time() == 0) continue;
                 Point p = new Point();
                 p.key = su.stopId;
-                p.stop = agency.id.equals("foothill") ? db.stopByCode(su.stopId) : db.stopByGid("0:" + su.stopId);
+                p.stop = agency.live == Agency.Live.AVAILTEC ? db.stopByCode(su.stopId) : db.stopByGid("0:" + su.stopId);
                 p.name = p.stop != null ? p.stop.name : "Stop " + su.stopId;
                 p.arr = su.arrival > 0 ? su.arrival : su.time();
                 p.dep = su.departure > 0 ? su.departure : su.time();
@@ -196,7 +200,7 @@ public class TripActivity extends BaseActivity {
         head.titleLines = 2;
         String source = t.live ? (trip >= 0 ? "Live + schedule" : "Live") : "Scheduled";
         head.subtitle = d != null
-            ? clock(this, b.dep, db.zone) + " → " + clock(this, d.arr, db.zone) + " · " + (d.arr - b.dep) / 60 + " min · " + source
+            ? clock(this, b.dep) + " → " + clock(this, d.arr) + " · " + (d.arr - b.dep) / 60 + " min · " + source
             : source + " · pick the stop where you get off";
         rows.add(head);
 
@@ -206,7 +210,7 @@ public class TripActivity extends BaseActivity {
             long time = isBoard ? p.dep : p.arr;
             Row r = new Row();
             r.title = p.name;
-            r.right = clock(this, time, db.zone);
+            r.right = clock(this, time);
             if (p.live) r.rightColor = liveColor;
             if (isBoard || isDest) {
                 r.tone = TONE_EMPHASIS;
@@ -261,9 +265,9 @@ public class TripActivity extends BaseActivity {
             boolean departed = board.dep < now;
             String title = (t.route == null ? "" : t.route.badge() + " ") + towards(t.headsign);
             String text = departed
-                ? "Arrives " + dest.name + " " + clock(this, dest.arr, db.zone)
-                : "Leaves " + board.name + " " + clock(this, board.dep, db.zone)
-                    + " · arrives " + dest.name + " " + clock(this, dest.arr, db.zone);
+                ? "Arrives " + dest.name + " " + clock(this, dest.arr)
+                : "Leaves " + board.name + " " + clock(this, board.dep)
+                    + " · arrives " + dest.name + " " + clock(this, dest.arr);
             long target = departed ? dest.arr : board.dep;
 
             NotificationManager nm = getSystemService(NotificationManager.class);
