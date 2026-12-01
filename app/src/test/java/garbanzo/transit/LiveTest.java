@@ -195,6 +195,39 @@ public class LiveTest {
         assertEquals(now + 600, b.get(1).time);
     }
 
+    @Test
+    public void amtrakerTrain() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        Agency amtrak = Agency.byId("amtrak");
+        Importer.importZips(ctx, amtrak, new File[] {gtfs("amtrak.zip")}, (m, p) -> { });
+        Db db = Db.get(ctx, amtrak);
+        assertEquals("only the two covered lines", 2, db.routes().size());
+        assertNotNull(db.stopByGid("0:SAN"));
+        assertEquals("stations outside those lines are dropped", null, db.stopByGid("0:CHI"));
+
+        String body = new String(res("amtraker_train.json"), StandardCharsets.UTF_8);
+        JSONObject train = new JSONObject(body).getJSONArray("562").getJSONObject(0);
+        // The fixture: Pacific Surfliner 562, departed LAX, due at Fullerton next.
+        List<Live.Arrival> ful = Live.parseAmtraker(db, "FUL", List.of(body));
+        assertEquals(1, ful.size());
+        Live.Arrival a = ful.get(0);
+        assertEquals("Pacific Surfliner", a.route.longName);
+        assertEquals("562", a.tripShort);
+        assertEquals("562-1", a.rtTrip);
+        assertEquals(train.getString("destName"), a.headsign);
+        assertTrue(a.live);
+        JSONArray st = train.getJSONArray("stations");
+        assertEquals(java.time.OffsetDateTime.parse(st.getJSONObject(1).getString("dep")).toEpochSecond(), a.time);
+        assertTrue("already departed", Live.parseAmtraker(db, "LAX", List.of(body)).isEmpty());
+        assertTrue("terminal is arrival-only", Live.parseAmtraker(db, "SAN", List.of(body)).isEmpty());
+
+        Gtfsrt.TripUpdate tu = Live.amtrakTrip(body);
+        assertEquals(st.length(), tu.stops.size());
+        assertEquals("LAX", tu.stops.get(0).stopId);
+        assertEquals("SAN", tu.stops.get(tu.stops.size() - 1).stopId);
+        for (Gtfsrt.StopUpdate su : tu.stops) assertNotNull("station " + su.stopId + " in timetable", db.stopByGid("0:" + su.stopId));
+    }
+
     // ---------------------------------------------------------------- live over schedule
 
     @Test

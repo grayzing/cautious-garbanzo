@@ -2,6 +2,20 @@ plugins {
     id "com.android.application"
 }
 
+// Live-data API keys. Put them in local.properties (git-ignored), e.g.
+//   swiftly.apiKey=...
+//   metrolink.apiKey=...
+//   mts.apiKey=...
+// or set SWIFTLY_API_KEY / METROLINK_API_KEY / MTS_API_KEY (e.g. from CI secrets).
+// Missing keys are fine: those agencies fall back to scheduled times.
+def localProps = new Properties()
+def localFile = rootProject.file("local.properties")
+if (localFile.exists()) localFile.withInputStream { localProps.load(it) }
+def apiKey = { String prop, String env ->
+    def v = localProps.getProperty(prop) ?: System.getenv(env) ?: ""
+    return "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+}
+
 android {
     namespace "garbanzo.transit"
     compileSdk 35
@@ -10,8 +24,16 @@ android {
         applicationId "garbanzo.transit"
         minSdk 31          // Sidephone ships Android 12 (AOSP, no Google Play Services)
         targetSdk 35
-        versionCode 2
-        versionName "1.1"
+        versionCode 3
+        versionName "1.2"
+
+        buildConfigField "String", "SWIFTLY_API_KEY", apiKey("swiftly.apiKey", "SWIFTLY_API_KEY")
+        buildConfigField "String", "METROLINK_API_KEY", apiKey("metrolink.apiKey", "METROLINK_API_KEY")
+        buildConfigField "String", "MTS_API_KEY", apiKey("mts.apiKey", "MTS_API_KEY")
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     buildTypes {

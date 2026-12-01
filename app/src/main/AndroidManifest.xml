@@ -33,7 +33,7 @@
         <activity android:name=".SearchActivity" android:windowSoftInputMode="stateVisible|adjustNothing" />
         <activity android:name=".NearbyActivity" />
         <activity android:name=".SettingsActivity" />
-        <activity android:name=".KeyActivity" android:windowSoftInputMode="stateVisible|adjustNothing" />
+        <activity android:name=".BrowseActivity" />
 
         <service
             android:name=".ImportService"

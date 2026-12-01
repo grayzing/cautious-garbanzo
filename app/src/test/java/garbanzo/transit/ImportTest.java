@@ -37,6 +37,10 @@ public class ImportTest {
     @Test public void omnitrans() throws Exception { run("omni", "omni.zip"); }
     @Test public void foothill() throws Exception { run("foothill", "foothill.zip"); }
     @Test public void metro() throws Exception { run("metro", "metrobus.zip", "metrorail.zip"); }
+    @Test public void mts() throws Exception { run("mts", "mts.zip"); }
+    @Test public void metrolink() throws Exception { run("metrolink", "metrolink.zip"); }
+    @Test public void coasterSprinter() throws Exception { run("nctd", "nctd.zip"); }
+    @Test public void amtrak() throws Exception { run("amtrak", "amtrak.zip"); }
 
     private void run(String agencyId, String... zipNames) throws Exception {
         String dirProp = System.getProperty("gtfs.dir");
@@ -98,7 +102,7 @@ public class ImportTest {
                     assertTrue("not sorted", d.time >= prev);
                     prev = d.time;
                     sb.append(' ').append(ZonedDateTime.ofInstant(java.time.Instant.ofEpochSecond(d.time), LA)
-                        .toLocalDateTime()).append('/').append(d.route.gid);
+                        .toLocalDateTime()).append('/').append(d.route.gid.replace(' ', '_'));
                     // The trip timeline must contain the boarding stop at the same time.
                     boolean found = false;
                     long prevArr = 0;

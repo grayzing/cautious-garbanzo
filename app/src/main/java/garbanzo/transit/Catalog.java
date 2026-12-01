@@ -33,7 +33,6 @@ final class Catalog {
     }
 
     static final long MAX_AGE_MS = 7L * 24 * 3600 * 1000;
-    static final String FOOTHILL_API = "https://foothilltransit.rideralerts.com/myStop/rest";
 
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -69,15 +68,18 @@ final class Catalog {
         return ERRORS.get(a.id);
     }
 
-    /** Starts background refreshes for agencies whose stop list is missing or a week old. */
+    /** Starts background refreshes for enabled agencies whose data is missing or a week old. */
     static void ensureAll(Context ctx) {
         Context app = ctx.getApplicationContext();
-        for (Agency a : Agency.ALL) if (needsRefresh(app, a)) refresh(app, a);
+        for (Agency a : Agency.ALL) if (a.enabled(app) && needsRefresh(app, a)) refresh(app, a);
     }
 
     static boolean needsRefresh(Context c, Agency a) {
         Db d = Db.get(c, a);
-        if (d != null && d.isFull()) return false; // the full schedule already has every stop
+        if (a.autoSchedule) { // small rail timetables: kept fresh automatically
+            return d == null || !d.isFull() || System.currentTimeMillis() - d.metaLong("imported") > MAX_AGE_MS;
+        }
+        if (d != null && d.isFull()) return false; // a downloaded schedule already has every stop
         if (d == null) return true;
         return System.currentTimeMillis() - d.metaLong("imported") > MAX_AGE_MS;
     }
@@ -107,23 +109,28 @@ final class Catalog {
         });
     }
 
-    /** Builds and installs one agency's catalog (blocking; call off the main thread). */
+    /**
+     * Builds and installs one agency's live data (blocking; call off the main thread): the whole
+     * timetable for small rail feeds, otherwise the stop list.
+     */
     static void build(Context ctx, Agency a) throws Exception {
-        File built;
-        if (a.id.equals("foothill")) {
-            built = buildFoothill(ctx, a);
-        } else {
-            Importer.FeedSource[] sources = new Importer.FeedSource[a.feedUrls.length];
-            for (int i = 0; i < sources.length; i++) sources[i] = new ZipRange(a.feedUrls[i]);
-            built = Importer.buildCatalog(ctx, a, sources, (m, p) -> { });
+        if (a.live == Agency.Live.AVAILTEC) {
+            Db.installCatalog(ctx, a, buildAvailtec(ctx, a));
+            return;
         }
-        Db.installCatalog(ctx, a, built);
+        Importer.FeedSource[] sources = new Importer.FeedSource[a.feedUrls.length];
+        for (int i = 0; i < sources.length; i++) sources[i] = new ZipRange(a.feedUrls[i]);
+        if (a.autoSchedule) Importer.buildSchedule(ctx, a, sources, (m, p) -> { });
+        else Db.installCatalog(ctx, a, Importer.buildCatalog(ctx, a, sources, (m, p) -> { }));
     }
 
-    /** Foothill's tracker API: visible routes and all stops (StopId is the GTFS stop_code). */
-    private static File buildFoothill(Context ctx, Agency a) throws Exception {
-        JSONArray routes = new JSONArray(Http.text(FOOTHILL_API + "/Routes/GetVisibleRoutes"));
-        JSONArray stops = new JSONArray(Http.text(FOOTHILL_API + "/Stops/GetAllStops"));
+    /**
+     * Availtec tracker API (Foothill): visible routes and all stops. Used because Foothill's zip
+     * server doesn't allow range reads. StopId is the GTFS stop_code.
+     */
+    private static File buildAvailtec(Context ctx, Agency a) throws Exception {
+        JSONArray routes = new JSONArray(Http.text(a.liveUrl + "/Routes/GetVisibleRoutes"));
+        JSONArray stops = new JSONArray(Http.text(a.liveUrl + "/Stops/GetAllStops"));
         File tmp = ctx.getDatabasePath(a.id + ".catalog.import.db");
         SQLiteDatabase db = Importer.createEmpty(tmp);
         boolean ok = false;

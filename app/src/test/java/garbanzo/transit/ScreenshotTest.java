@@ -72,12 +72,36 @@ public class ScreenshotTest {
         Favorites.add(ctx, Favorites.Fav.of(Agency.byId("foothill"), pomona, null));
         Favorites.add(ctx, Favorites.Fav.of(Agency.byId("metro"), wilshire, null));
 
+        // Stand at LA Union Station, where Metro, Metrolink and Amtrak meet.
+        LocationManager lm = ctx.getSystemService(LocationManager.class);
+        Location here = new Location(LocationManager.GPS_PROVIDER);
+        here.setLatitude(34.0562);
+        here.setLongitude(-118.2365);
+        here.setAccuracy(15);
+        here.setTime(System.currentTimeMillis());
+        shadowOf(lm).setProviderEnabled(LocationManager.GPS_PROVIDER, true);
+        shadowOf(lm).setLastKnownLocation(LocationManager.GPS_PROVIDER, here);
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION);
+
+        // First launch for a visitor: nothing saved yet, so Near you leads.
+        List<Favorites.Fav> saved = Favorites.all(ctx);
+        for (Favorites.Fav f : saved) Favorites.remove(ctx, f);
+        shoot("live_home_first_run", Robolectric.buildActivity(MainActivity.class));
+        for (Favorites.Fav f : saved) Favorites.add(ctx, f);
         shoot("live_home", Robolectric.buildActivity(MainActivity.class));
+        shoot("live_browse", Robolectric.buildActivity(BrowseActivity.class));
+        Db amtrak = Db.get(ctx, Agency.byId("amtrak"));
+        shoot("live_stop_amtrak", Robolectric.buildActivity(StopActivity.class,
+            StopActivity.intent(ctx, Agency.byId("amtrak"), amtrak.stopByGid("0:LAX").id, -1)));
+        Db metrolink = Db.get(ctx, Agency.byId("metrolink"));
+        Db.Stop lus = metrolink.searchStops("Union", 1).get(0);
+        shoot("live_stop_metrolink", Robolectric.buildActivity(StopActivity.class,
+            StopActivity.intent(ctx, Agency.byId("metrolink"), lus.id, -1)));
         shoot("live_stop_rta", Robolectric.buildActivity(StopActivity.class,
             StopActivity.intent(ctx, Agency.byId("rta"), vine.id, -1)));
         shoot("live_stop_foothill", Robolectric.buildActivity(StopActivity.class,
             StopActivity.intent(ctx, Agency.byId("foothill"), pomona.id, -1)));
-        shoot("live_stop_metro_needs_key", Robolectric.buildActivity(StopActivity.class,
+        shoot("live_stop_metro_no_key", Robolectric.buildActivity(StopActivity.class,
             StopActivity.intent(ctx, Agency.byId("metro"), wilshire.id, -1)));
         Live.Board b = Live.board(ctx, rta, vine, -1, BaseActivity.now(), 1);
         if (!b.items.isEmpty()) {
@@ -88,7 +112,6 @@ public class ScreenshotTest {
         shoot("live_route_no_schedule", Robolectric.buildActivity(RouteActivity.class,
             new Intent(ctx, RouteActivity.class).putExtra("agency", "rta").putExtra("route", rta.routes().get(0).id)));
         shoot("live_schedules", Robolectric.buildActivity(DataActivity.class));
-        shoot("live_key", Robolectric.buildActivity(KeyActivity.class));
     }
 
     @Test

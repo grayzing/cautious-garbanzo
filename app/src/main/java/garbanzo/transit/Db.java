@@ -48,6 +48,7 @@ final class Db {
 
     static final class Departure {
         int trip, seq, serviceDate;
+        String tripShort = "";
         Route route;
         String headsign;
         long time; // epoch seconds
@@ -142,9 +143,11 @@ final class Db {
         return d != null && d.isFull();
     }
 
+    /** Databases of the agencies the user has turned on. */
     static List<Db> installed(Context c) {
         ArrayList<Db> out = new ArrayList<>();
         for (Agency a : Agency.ALL) {
+            if (!a.enabled(c)) continue;
             Db d = get(c, a);
             if (d != null) out.add(d);
         }
@@ -266,6 +269,13 @@ final class Db {
         return out;
     }
 
+    /** Route by its long name, e.g. Amtrak's "Pacific Surfliner". */
+    Route routeByLongName(String longName) {
+        if (longName == null || longName.isEmpty()) return null;
+        for (Route r : routeMap().values()) if (r.longName.equalsIgnoreCase(longName)) return r;
+        return null;
+    }
+
     Route routeByShort(String shortName) {
         if (shortName == null || shortName.isEmpty()) return null;
         for (Route r : routeMap().values()) if (r.shortName.equalsIgnoreCase(shortName)) return r;
@@ -346,6 +356,13 @@ final class Db {
         String[] args = prefix ? new String[] {gid + "-", gid + "-\uffff"} : new String[] {gid};
         try (Cursor c = sql.rawQuery(q, args)) {
             return c.moveToFirst() ? new Object[] {c.getInt(0), c.getString(1)} : null;
+        }
+    }
+
+    /** A trip's trip_short_name (Amtrak's train number), or null. */
+    String tripShort(int trip) {
+        try (Cursor c = sql.rawQuery("SELECT short FROM trips WHERE id = " + trip, null)) {
+            return c.moveToFirst() ? c.getString(0) : null;
         }
     }
 
@@ -442,7 +459,7 @@ final class Db {
             long base = dayStart(day);
             long from = now - base - 30, to = now - base + 24 * 3600;
             if (to < 0) continue;
-            String q = "SELECT st.trip, st.seq, st.dep, t.route, t.service, t.headsign, t.last_seq"
+            String q = "SELECT st.trip, st.seq, st.dep, t.route, t.service, t.headsign, t.last_seq, t.short"
                 + " FROM stop_times st JOIN trips t ON t.id = st.trip"
                 + " WHERE st.stop = " + stop + " AND st.dep >= " + Math.max(0, from) + " AND st.dep < " + to
                 + (route >= 0 ? " AND t.route = " + route : "")
@@ -459,6 +476,7 @@ final class Db {
                     d.route = rm.get(c.getInt(3));
                     d.headsign = c.getString(5);
                     d.serviceDate = ymd(day);
+                    d.tripShort = c.isNull(7) ? "" : c.getString(7);
                     if (d.route != null) out.add(d);
                 }
             }
